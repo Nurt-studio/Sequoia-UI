@@ -120,9 +120,11 @@ let zone = Droppable::new(
 - A `Droppable<_, String>` ignores a numeric payload. Type matching uses
   `TypeId`, so it is exact: `u32` and `u64` are different payload types.
 - `on_over` runs while this view is the current drop target, including as the
-  pointer moves within it. There is no separate leave callback.
+  pointer moves within it. `on_enter` and `on_leave` run once per target edge.
 - `highlight(signal)` mirrors whether this view, or a descendant, is the current
-  target. Read the signal in a component body to restyle a border or background.
+  target. The signal is updated from the enter/leave hooks, not from painting, so
+  it also clears for culled views. Read the signal in a component body to restyle
+  a border or background.
 - The callback runs on release, after which the target calls `ctx.handled()`.
   A custom target must call `ctx.handled()` itself for `DragEnd::dropped` to be
   true.
@@ -304,8 +306,10 @@ with the payload, source and target `ElementId`s, current point, grab offset,
 modifiers, and preview overlay. `DropPosition::in_rect` and
 `session.position_in(rect)` build positions for custom hit testing.
 
-The other `View` hooks are `on_drag_start(ctx)`, `on_drag_over(pos, ctx)`, and
-`on_drag_end(end, ctx)`. Only `on_drop` needs `ctx.handled()` for the source to
+The other `View` hooks are `on_drag_start(ctx)`, `on_drag_enter(pos, ctx)`,
+`on_drag_over(pos, ctx)`, `on_drag_leave(pos, ctx)`, and `on_drag_end(end, ctx)`.
+Enter/leave fire on the resolved target and its ancestors when that set changes,
+including on drop and cancel. Only `on_drop` needs `ctx.handled()` for the source to
 report a successful drop; an accepting target that does not handle the drop
 leaves `DragEnd::dropped` false.
 

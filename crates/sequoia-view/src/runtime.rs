@@ -2415,15 +2415,16 @@ impl Runtime {
     }
 
     pub fn cancel_drag(&self, text: &mut TextSystem) {
-        let (source, current) = {
+        let (source, current, target, modifiers) = {
             let guard = self.inner.active_drag.borrow();
             let Some(act) = guard.as_ref() else {
                 drop(guard);
                 self.inner.pending_drag.borrow_mut().take();
                 return;
             };
-            (act.source, act.current)
+            (act.source, act.current, act.target, act.modifiers)
         };
+        self.notify_drag_target_change(target, None, current, modifiers, text);
         if let Some(src) = source.filter(|s| self.is_alive(*s)) {
             self.call_drag_end(
                 src,
@@ -2492,6 +2493,7 @@ impl Runtime {
         st.captured = Some(p.source);
         self.inner.interact.set(st);
         self.call_drag_start(p.source, current, text);
+        self.notify_drag_target_change(None, target, current, modifiers, text);
         if let Some(t) = target {
             self.call_drag_over(t, current, modifiers, text);
         }
@@ -2499,11 +2501,12 @@ impl Runtime {
     }
 
     fn update_active(&self, current: Point, modifiers: Modifiers, text: &mut TextSystem) {
-        let (target, preview_move) = {
+        let (target, old_target, preview_move) = {
             let mut guard = self.inner.active_drag.borrow_mut();
             let Some(act) = guard.as_mut() else {
                 return;
             };
+            let old = act.target;
             act.current = current;
             act.modifiers = modifiers;
             let t = self.drop_target_at(current, &act.payload);
@@ -2511,11 +2514,12 @@ impl Runtime {
             let mv = act
                 .preview
                 .map(|id| (id, preview_origin(current, act.grab_offset)));
-            (t, mv)
+            (t, old, mv)
         };
         if let Some((id, at)) = preview_move {
             self.overlay_set_position(id, at.x, at.y);
         }
+        self.notify_drag_target_change(old_target, target, current, modifiers, text);
         if let Some(t) = target {
             self.call_drag_over(t, current, modifiers, text);
         }
@@ -2523,25 +2527,26 @@ impl Runtime {
     }
 
     fn finish_drop(&self, current: Point, modifiers: Modifiers, text: &mut TextSystem) -> bool {
-        let payload = {
+        let (payload, target) = {
             let guard = self.inner.active_drag.borrow();
             let Some(act) = guard.as_ref() else {
                 return false;
             };
-            act.payload.clone()
+            let target = act.target.filter(|t| self.is_alive(*t));
+            (act.payload.clone(), target)
         };
 
-        let target = self.drop_target_at(current, &payload);
+        let target = target.or_else(|| self.drop_target_at(current, &payload));
         let mut dropped = false;
         if let Some(t) = target {
             let rect = self.rect_of(t).unwrap_or(Rect::ZERO);
             let pos = DropPosition::in_rect(current, rect, modifiers);
             dropped = self.call_drop(t, pos, text);
         }
-        let (source, preview) = {
+        let (source, preview, old_target, session_modifiers) = {
             let mut guard = self.inner.active_drag.borrow_mut();
             match guard.take() {
-                Some(act) => (act.source, act.preview),
+                Some(act) => (act.source, act.preview, act.target, act.modifiers),
 
                 None => return true,
             }
@@ -2555,6 +2560,7 @@ impl Runtime {
         st.captured = None;
         st.hovered = self.hit_test(current);
         self.inner.interact.set(st);
+        self.notify_drag_target_change(old_target, None, current, session_modifiers, text);
         if let Some(src) = source.filter(|s| self.is_alive(*s)) {
             self.call_drag_end(
                 src,
@@ -2578,6 +2584,93 @@ impl Runtime {
         };
         let env = self.inner.environment.borrow().clone();
         (state, hover_self, rect, env)
+    }
+
+    fn call_drag_target_event(
+        &self,
+        el: ElementId,
+        current: Point,
+        modifiers: Modifiers,
+        text: &mut TextSystem,
+        label: &str,
+        invoke: impl FnOnce(&dyn ErasedView, DropPosition, &mut EventCtx),
+    ) {
+        let Some(v) = self.view_rc(el) else { return };
+        let cells = DispatchCells::new();
+        let (state, hover_self, rect, env) = self.drag_ctx_parts(el);
+        let mut ctx = EventCtx {
+            phase: EventPhase::Target,
+            element: el,
+            state,
+            hover_self,
+            pos: current,
+            rect,
+            environment: &env,
+            window: self.inner.window.get(),
+            stopped: &cells.stopped,
+            handled: &cells.handled,
+            capture_req: &cells.capture_req,
+            release_req: &cells.release_req,
+            focus_req: &cells.focus_req,
+            text,
+            runtime: self,
+        };
+        let pos = DropPosition::in_rect(current, rect, modifiers);
+        let type_name = v.type_name().to_string();
+        if std::panic::catch_unwind(AssertUnwindSafe(|| {
+            invoke(v.as_ref(), pos, &mut ctx);
+        }))
+        .is_err()
+        {
+            self.record_error(el, type_name, format!("{label} panicked"));
+        }
+    }
+
+    fn drag_target_chain(&self, target: Option<ElementId>) -> Vec<ElementId> {
+        let mut chain = Vec::new();
+        let mut cur = target;
+        while let Some(el) = cur {
+            if self.is_alive(el) {
+                chain.push(el);
+            }
+            cur = self.parent_of(el);
+        }
+        chain
+    }
+
+    fn notify_drag_target_change(
+        &self,
+        old: Option<ElementId>,
+        new: Option<ElementId>,
+        current: Point,
+        modifiers: Modifiers,
+        text: &mut TextSystem,
+    ) {
+        if old == new {
+            return;
+        }
+        let old_chain = self.drag_target_chain(old);
+        let new_chain = self.drag_target_chain(new);
+        for el in old_chain.iter().filter(|el| !new_chain.contains(el)) {
+            self.call_drag_target_event(
+                *el,
+                current,
+                modifiers,
+                text,
+                "on_drag_leave",
+                |v, pos, ctx| v.on_drag_leave_erased(pos, ctx),
+            );
+        }
+        for el in new_chain.iter().rev().filter(|el| !old_chain.contains(el)) {
+            self.call_drag_target_event(
+                *el,
+                current,
+                modifiers,
+                text,
+                "on_drag_enter",
+                |v, pos, ctx| v.on_drag_enter_erased(pos, ctx),
+            );
+        }
     }
 
     fn call_drag_start(&self, el: ElementId, pos: Point, text: &mut TextSystem) {

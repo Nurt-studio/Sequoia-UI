@@ -289,7 +289,11 @@ pub trait View {
         false
     }
 
+    fn on_drag_enter(&self, _pos: DropPosition, _ctx: &mut EventCtx) {}
+
     fn on_drag_over(&self, _pos: DropPosition, _ctx: &mut EventCtx) {}
+
+    fn on_drag_leave(&self, _pos: DropPosition, _ctx: &mut EventCtx) {}
 
     fn on_drop(&self, _pos: DropPosition, _ctx: &mut EventCtx) {}
 

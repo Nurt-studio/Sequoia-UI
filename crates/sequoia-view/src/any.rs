@@ -79,7 +79,9 @@ pub(crate) trait ErasedView: 'static {
     fn paint_foreground_erased(&self, ctx: &mut PaintCtx);
     fn accepts_drop_erased(&self, payload: &DragPayload) -> bool;
     fn on_drag_start_erased(&self, ctx: &mut EventCtx);
+    fn on_drag_enter_erased(&self, pos: DropPosition, ctx: &mut EventCtx);
     fn on_drag_over_erased(&self, pos: DropPosition, ctx: &mut EventCtx);
+    fn on_drag_leave_erased(&self, pos: DropPosition, ctx: &mut EventCtx);
     fn on_drop_erased(&self, pos: DropPosition, ctx: &mut EventCtx);
     fn on_drag_end_erased(&self, end: DragEnd, ctx: &mut EventCtx);
     fn as_any_rc(self: Rc<Self>) -> Rc<dyn Any>;
@@ -270,8 +272,14 @@ impl<V: View + 'static> ErasedView for V {
     fn on_drag_start_erased(&self, ctx: &mut EventCtx) {
         View::on_drag_start(self, ctx);
     }
+    fn on_drag_enter_erased(&self, pos: DropPosition, ctx: &mut EventCtx) {
+        View::on_drag_enter(self, pos, ctx);
+    }
     fn on_drag_over_erased(&self, pos: DropPosition, ctx: &mut EventCtx) {
         View::on_drag_over(self, pos, ctx);
+    }
+    fn on_drag_leave_erased(&self, pos: DropPosition, ctx: &mut EventCtx) {
+        View::on_drag_leave(self, pos, ctx);
     }
     fn on_drop_erased(&self, pos: DropPosition, ctx: &mut EventCtx) {
         View::on_drop(self, pos, ctx);

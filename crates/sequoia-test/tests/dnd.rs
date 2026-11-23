@@ -335,6 +335,170 @@ fn highlight_mirror_tracks_target() {
 }
 
 #[test]
+fn enter_leave_fire_only_when_target_changes() {
+    let enters = Signal::new(0u32);
+    let leaves = Signal::new(0u32);
+    let (e, l) = (enters.clone(), leaves.clone());
+    let h = Harness::new(
+        Row::new()
+            .child(
+                Draggable::new(Text::new("src"), "x".to_string())
+                    .width(100.0)
+                    .height(40.0),
+            )
+            .child(
+                Droppable::new(Text::new("dst"), |_: String, _: DropPosition| {})
+                    .on_enter(move || e.update(|n| *n += 1))
+                    .on_leave(move || l.update(|n| *n += 1))
+                    .width(100.0)
+                    .height(40.0),
+            ),
+    );
+    h.layout(400.0, 200.0);
+    h.pointer_down(10.0, 10.0);
+    h.pointer_move(150.0, 20.0);
+    assert_eq!(enters.get_untracked(), 1);
+    assert_eq!(leaves.get_untracked(), 0);
+
+    h.pointer_move(160.0, 25.0);
+    assert_eq!(enters.get_untracked(), 1, "moving inside does not re-enter");
+    assert_eq!(leaves.get_untracked(), 0);
+
+    h.pointer_move(350.0, 150.0);
+    assert_eq!(leaves.get_untracked(), 1, "leaving the target is one edge");
+    h.pointer_move(150.0, 20.0);
+    assert_eq!(enters.get_untracked(), 2, "re-entry is a new edge");
+
+    h.pointer_up(150.0, 20.0);
+    h.tick();
+    assert_eq!(leaves.get_untracked(), 2, "drop leaves the target");
+}
+
+#[test]
+fn highlight_clears_without_paint_on_cancel_and_drop() {
+    let over = Signal::new(false);
+    let h = Harness::new(
+        Row::new()
+            .child(
+                Draggable::new(Text::new("src"), "x".to_string())
+                    .width(100.0)
+                    .height(40.0),
+            )
+            .child(
+                Droppable::new(Text::new("dst"), |_: String, _: DropPosition| {})
+                    .highlight(over.clone())
+                    .width(100.0)
+                    .height(40.0),
+            ),
+    );
+    h.layout(400.0, 200.0);
+
+    h.pointer_down(10.0, 10.0);
+    h.pointer_move(150.0, 20.0);
+    assert!(
+        over.get_untracked(),
+        "enter updates the signal without paint"
+    );
+    h.drag_cancel();
+    assert!(
+        !over.get_untracked(),
+        "cancel clears the signal without paint"
+    );
+
+    h.pointer_down(10.0, 10.0);
+    h.pointer_move(150.0, 20.0);
+    assert!(over.get_untracked());
+    h.pointer_up(150.0, 20.0);
+    h.tick();
+    assert!(
+        !over.get_untracked(),
+        "drop clears the signal without paint"
+    );
+}
+
+#[test]
+fn nested_droppables_receive_enter_leave_for_their_subtree() {
+    let outer = Signal::new(false);
+    let inner = Signal::new(false);
+    let h = Harness::new(
+        Row::new()
+            .child(
+                Draggable::new(Text::new("src"), "x".to_string())
+                    .width(100.0)
+                    .height(40.0),
+            )
+            .child(
+                Droppable::new(
+                    Column::new()
+                        .child(
+                            Droppable::new(Text::new("inner"), |_: String, _: DropPosition| {})
+                                .highlight(inner.clone())
+                                .width(100.0)
+                                .height(20.0),
+                        )
+                        .child(Text::new("tail").height(20.0)),
+                    |_: String, _: DropPosition| {},
+                )
+                .highlight(outer.clone())
+                .width(100.0)
+                .height(40.0),
+            ),
+    );
+    h.layout(400.0, 200.0);
+    h.pointer_down(10.0, 10.0);
+    h.pointer_move(150.0, 10.0);
+    assert!(outer.get_untracked() && inner.get_untracked());
+
+    h.pointer_move(150.0, 30.0);
+    assert!(outer.get_untracked(), "outer stays entered");
+    assert!(
+        !inner.get_untracked(),
+        "inner left when target moved to tail"
+    );
+
+    h.pointer_move(350.0, 150.0);
+    assert!(!outer.get_untracked());
+    assert!(!inner.get_untracked());
+}
+
+#[test]
+fn drop_goes_to_the_last_hovered_target() {
+    let got_a = Signal::new(0u32);
+    let got_b = Signal::new(0u32);
+    let (a, b) = (got_a.clone(), got_b.clone());
+    let h = Harness::new(
+        Row::new()
+            .child(
+                Draggable::new(Text::new("src"), "x".to_string())
+                    .width(100.0)
+                    .height(40.0),
+            )
+            .child(
+                Droppable::new(Text::new("a"), move |_: String, _: DropPosition| {
+                    a.update(|n| *n += 1)
+                })
+                .width(100.0)
+                .height(40.0),
+            )
+            .child(
+                Droppable::new(Text::new("b"), move |_: String, _: DropPosition| {
+                    b.update(|n| *n += 1)
+                })
+                .width(100.0)
+                .height(40.0),
+            ),
+    );
+    h.layout(400.0, 200.0);
+    h.pointer_down(10.0, 10.0);
+    h.pointer_move(150.0, 20.0);
+    assert!(h.drag_session().unwrap().target.is_some());
+    h.pointer_up(250.0, 20.0);
+    h.tick();
+    assert_eq!(got_a.get_untracked(), 1, "drop uses the highlighted target");
+    assert_eq!(got_b.get_untracked(), 0);
+}
+
+#[test]
 fn reorder_list_via_insertion_index() {
     use sequoia_view::move_item;
     let items = Signal::new(vec![0u32, 1, 2, 3]);
