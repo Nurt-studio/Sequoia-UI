@@ -11,6 +11,13 @@ cancellation. Your application owns the data model and decides what a drop
 means. There is no built-in list reordering, insertion animation, or external
 file transfer.
 
+A complete runnable board with three columns, card reordering, a preview, and
+target highlighting lives in `crates/sequoia-ui/examples/drag_and_drop.rs`:
+
+```sh
+cargo run --example drag_and_drop -p sequoia-ui
+```
+
 ## A minimal source and target
 
 Pass the payload to `Draggable` and name the payload type in the `Droppable`
