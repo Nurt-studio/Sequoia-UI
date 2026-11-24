@@ -1,9 +1,9 @@
 use crate::error::SeqError;
 use crate::ir::{
     BinOp, CompMember, CompMemberKind, CompParam, ComponentDef, DeferredDecl, DeferredKind,
-    FnParam, ImportDecl, LengthVal, MatchPat, MotionSpec, SeqApp, SeqArg, SeqExpr, SeqExprKind,
-    SeqFile, SeqFn, SeqMatchArm, SeqNode, SeqStmt, SeqValue, SeqWindow, SpringIr, StateDecl,
-    StyleDecl, ThemeName, UnOp, Visibility,
+    FnParam, GlobalConst, ImportDecl, LengthVal, MatchPat, MotionSpec, SeqApp, SeqArg, SeqExpr,
+    SeqExprKind, SeqFile, SeqFn, SeqMatchArm, SeqNode, SeqStmt, SeqValue, SeqWindow, SpringIr,
+    StateDecl, StyleDecl, ThemeName, UnOp, Visibility,
 };
 
 pub fn parse(file: &str, src: &str) -> Result<SeqApp, SeqError> {
@@ -19,10 +19,14 @@ pub fn parse_all(file: &str, src: &str) -> (Option<SeqApp>, Vec<SeqError>) {
     let SeqFile {
         imports,
         components,
+        globals,
+        styles,
         app,
     } = seq;
     let app = app.map(|mut app| {
         app.components = components;
+        app.globals = globals;
+        app.styles.extend(styles);
         app.imports = imports;
         app
     });
@@ -501,6 +505,8 @@ impl<'a> Parser<'a> {
     fn parse_seq_file_all(&mut self) -> (SeqFile, Vec<SeqError>) {
         let mut app: Option<SeqApp> = None;
         let mut components: Vec<ComponentDef> = Vec::new();
+        let mut globals: Vec<GlobalConst> = Vec::new();
+        let mut styles: Vec<StyleDecl> = Vec::new();
         let mut imports: Vec<ImportDecl> = Vec::new();
         loop {
             self.skip_trivia();
@@ -508,7 +514,13 @@ impl<'a> Parser<'a> {
                 break;
             }
             let before = self.pos;
-            if let Err(error) = self.top_item(&mut app, &mut components, &mut imports) {
+            if let Err(error) = self.top_item(
+                &mut app,
+                &mut components,
+                &mut globals,
+                &mut styles,
+                &mut imports,
+            ) {
                 self.push_error(error);
                 self.recover_top_level();
             }
@@ -516,13 +528,25 @@ impl<'a> Parser<'a> {
                 self.bump();
             }
         }
-        if app.is_none() && components.is_empty() && imports.is_empty() && self.errors.is_empty() {
-            self.push_error(self.err(1, 1, "empty file: expected `app`, `component` or `import`"));
+        if app.is_none()
+            && components.is_empty()
+            && globals.is_empty()
+            && styles.is_empty()
+            && imports.is_empty()
+            && self.errors.is_empty()
+        {
+            self.push_error(self.err(
+                1,
+                1,
+                "empty file: expected `app`, `global`, `style`, `component` or `import`",
+            ));
         }
         (
             SeqFile {
                 imports,
                 components,
+                globals,
+                styles,
                 app,
             },
             std::mem::take(&mut self.errors),
@@ -533,6 +557,8 @@ impl<'a> Parser<'a> {
         &mut self,
         app: &mut Option<SeqApp>,
         components: &mut Vec<ComponentDef>,
+        globals: &mut Vec<GlobalConst>,
+        styles: &mut Vec<StyleDecl>,
         imports: &mut Vec<ImportDecl>,
     ) -> Result<(), SeqError> {
         let (kw, line, col) = self.ident()?;
@@ -542,6 +568,12 @@ impl<'a> Parser<'a> {
                     return Err(self.err(line, col, "second `app` block (only one allowed)"));
                 }
                 *app = Some(self.app_rest(line, col)?);
+            }
+            "global" => {
+                globals.extend(self.global_rest(line, col)?);
+            }
+            "style" => {
+                styles.push(self.style_rest(line)?);
             }
             "import" => {
                 let (path, _, _) = self.string()?;
@@ -558,10 +590,98 @@ impl<'a> Parser<'a> {
                 components.push(self.component_rest(line, Visibility::Priv)?);
             }
             _ => {
-                return Err(self.err(line, col, "expected `app`, `component` or `import`"));
+                return Err(self.err(
+                    line,
+                    col,
+                    "expected `app`, `global`, `style`, `component` or `import`",
+                ));
             }
         }
         Ok(())
+    }
+
+    fn global_rest(&mut self, line: usize, col: usize) -> Result<Vec<GlobalConst>, SeqError> {
+        let (group, _, _) = self.ident()?;
+        self.expect('{', "'{' after `global Name`")?;
+        let mut constants = Vec::new();
+        loop {
+            self.skip_trivia();
+            if self.eat('}') {
+                break;
+            }
+            if self.eat(',') || self.eat(';') {
+                continue;
+            }
+            if self.peek().is_none() {
+                return Err(self.err(line, col, "unterminated `global` block"));
+            }
+            let (name, field_line, _) = self.ident()?;
+            self.expect(':', "':' after global constant name")?;
+            let (ty, _, _) = self.ident()?;
+            if !matches!(ty.as_str(), "Color" | "String" | "Int" | "Float" | "Bool") {
+                return Err(self.err(
+                    field_line,
+                    col,
+                    format!("unknown global constant type '{ty}' (Color/String/Int/Float/Bool)"),
+                ));
+            }
+            self.expect('=', "'=' after global constant type")?;
+            let value = self.value_literal()?;
+            let valid = match ty.as_str() {
+                "Color" => matches!(value, SeqValue::Color(_)),
+                "String" => matches!(value, SeqValue::Str(_)),
+                "Int" => matches!(&value, SeqValue::Num(n) if n.is_finite() && n.fract() == 0.0),
+                "Float" => matches!(&value, SeqValue::Num(n) if n.is_finite()),
+                "Bool" => matches!(value, SeqValue::Bool(_)),
+                _ => false,
+            };
+            if !valid {
+                return Err(self.err(
+                    field_line,
+                    col,
+                    format!("global constant '{name}' expects a {ty} literal"),
+                ));
+            }
+            constants.push(GlobalConst {
+                group: group.clone(),
+                name,
+                line: field_line,
+                ty,
+                value,
+                file: self.file.to_string(),
+            });
+            self.eat(',');
+            self.eat(';');
+        }
+        Ok(constants)
+    }
+
+    fn style_rest(&mut self, line: usize) -> Result<StyleDecl, SeqError> {
+        let (name, _, _) = self.ident()?;
+        self.expect(':', "':' after style name")?;
+        let (target, _, _) = self.ident()?;
+        let mut base = None;
+        let (save_pos, save_line, save_col) = (self.pos, self.line, self.col);
+        if let Ok((word, _, _)) = self.ident() {
+            if word == "extends" {
+                let (parent, _, _) = self.ident()?;
+                base = Some(parent);
+            } else {
+                (self.pos, self.line, self.col) = (save_pos, save_line, save_col);
+            }
+        } else {
+            (self.pos, self.line, self.col) = (save_pos, save_line, save_col);
+        }
+        self.expect('{', "'{' after `style Name: Type`")?;
+        let args = self.style_args()?;
+        self.expect('}', "'}' after style fields")?;
+        Ok(StyleDecl {
+            name,
+            line,
+            target,
+            base,
+            args,
+        })
     }
 
     fn app_rest(&mut self, line: usize, col: usize) -> Result<SeqApp, SeqError> {
@@ -576,6 +696,7 @@ impl<'a> Parser<'a> {
             deferred: Vec::new(),
             styles: Vec::new(),
             components: Vec::new(),
+            globals: Vec::new(),
             states: Vec::new(),
             fns: Vec::new(),
             imports: Vec::new(),
@@ -792,31 +913,7 @@ impl<'a> Parser<'a> {
                 app.fns.push(f);
             }
             "style" => {
-                let (name, _, _) = self.ident()?;
-                self.expect(':', "':' after style name")?;
-                let (target, _, _) = self.ident()?;
-                let mut base = None;
-                let (save_pos, save_line, save_col) = (self.pos, self.line, self.col);
-                if let Ok((w, _, _)) = self.ident() {
-                    if w == "extends" {
-                        let (b, _, _) = self.ident()?;
-                        base = Some(b);
-                    } else {
-                        (self.pos, self.line, self.col) = (save_pos, save_line, save_col);
-                    }
-                } else {
-                    (self.pos, self.line, self.col) = (save_pos, save_line, save_col);
-                }
-                self.expect('{', "'{' after `style Name: Type`")?;
-                let args = self.style_args()?;
-                self.expect('}', "'}' after style fields")?;
-                app.styles.push(StyleDecl {
-                    name,
-                    line,
-                    target,
-                    base,
-                    args,
-                });
+                app.styles.push(self.style_rest(line)?);
             }
             "component" => {
                 return Err(self.err(

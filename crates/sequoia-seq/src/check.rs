@@ -110,8 +110,25 @@ pub fn check_all(file: &str, app: &SeqApp) -> Vec<SeqError> {
     errors
 }
 
-fn check_all_impl(file: &str, app: &SeqApp) -> Vec<SeqError> {
+fn check_globals(app: &SeqApp) -> Vec<SeqError> {
     let mut errors = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for constant in &app.globals {
+        let name = format!("{}.{}", constant.group, constant.name);
+        if !seen.insert(name.clone()) {
+            errors.push(SeqError::new(
+                &constant.file,
+                constant.line,
+                1,
+                format!("duplicate global constant '{name}'"),
+            ));
+        }
+    }
+    errors
+}
+
+fn check_all_impl(file: &str, app: &SeqApp) -> Vec<SeqError> {
+    let mut errors = check_globals(app);
     if let Err(error) = check_styles(file, app) {
         errors.push(error);
     }

@@ -14,6 +14,8 @@ pub struct SeqApp {
 
     pub components: Vec<ComponentDef>,
 
+    pub globals: Vec<GlobalConst>,
+
     pub states: Vec<StateDecl>,
 
     pub fns: Vec<SeqFn>,
@@ -33,7 +35,26 @@ pub struct SeqFile {
 
     pub components: Vec<ComponentDef>,
 
+    pub globals: Vec<GlobalConst>,
+
+    pub styles: Vec<StyleDecl>,
+
     pub app: Option<SeqApp>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GlobalConst {
+    pub group: String,
+
+    pub name: String,
+
+    pub line: usize,
+
+    pub ty: String,
+
+    pub value: SeqValue,
+
+    pub file: String,
 }
 
 #[derive(Clone, Debug)]
@@ -651,37 +672,62 @@ pub enum BinOp {
 #[must_use]
 pub fn resolve_seq_calls(mut app: SeqApp) -> SeqApp {
     let fns: std::collections::HashSet<&str> = app.fns.iter().map(|f| f.name.as_str()).collect();
-    if fns.is_empty() {
+    let globals: std::collections::HashMap<String, SeqValue> = app
+        .globals
+        .iter()
+        .map(|constant| {
+            (
+                format!("{}.{}", constant.group, constant.name),
+                constant.value.clone(),
+            )
+        })
+        .collect();
+    if fns.is_empty() && globals.is_empty() {
         return app;
     }
     for style in &mut app.styles {
         for arg in &mut style.args {
-            resolve_value(&fns, &mut arg.value);
+            resolve_value(&fns, &globals, &mut arg.value);
         }
     }
     for window in &mut app.windows {
         for node in &mut window.nodes {
-            resolve_node(&fns, node);
+            resolve_node(&fns, &globals, node);
         }
     }
     for comp in &mut app.components {
         for node in &mut comp.body {
-            resolve_node(&fns, node);
+            resolve_node(&fns, &globals, node);
         }
     }
     app
 }
 
-fn resolve_node(fns: &std::collections::HashSet<&str>, node: &mut SeqNode) {
+fn resolve_node(
+    fns: &std::collections::HashSet<&str>,
+    globals: &std::collections::HashMap<String, SeqValue>,
+    node: &mut SeqNode,
+) {
     for arg in &mut node.args {
-        resolve_value(fns, &mut arg.value);
+        resolve_value(fns, globals, &mut arg.value);
     }
     for child in &mut node.children {
-        resolve_node(fns, child);
+        resolve_node(fns, globals, child);
     }
 }
 
-fn resolve_value(fns: &std::collections::HashSet<&str>, value: &mut SeqValue) {
+fn resolve_value(
+    fns: &std::collections::HashSet<&str>,
+    globals: &std::collections::HashMap<String, SeqValue>,
+    value: &mut SeqValue,
+) {
+    let global = match value {
+        SeqValue::Ident(name) => globals.get(name).cloned(),
+        _ => None,
+    };
+    if let Some(global) = global {
+        *value = global;
+    }
     if let SeqValue::Callback { action, args } = value
         && fns.contains(action.as_str())
     {
@@ -693,12 +739,12 @@ fn resolve_value(fns: &std::collections::HashSet<&str>, value: &mut SeqValue) {
     match value {
         SeqValue::Callback { args, .. } | SeqValue::CallSeq { args, .. } => {
             for arg in args {
-                resolve_value(fns, arg);
+                resolve_value(fns, globals, arg);
             }
         }
         SeqValue::Tuple(items) | SeqValue::Array(items) => {
             for item in items {
-                resolve_value(fns, item);
+                resolve_value(fns, globals, item);
             }
         }
         SeqValue::Expr(_) => {}

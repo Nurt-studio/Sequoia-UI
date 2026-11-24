@@ -69,6 +69,8 @@ struct Resolver<'a> {
     seen: HashMap<PathBuf, ()>,
     stack: Vec<(PathBuf, String)>,
     components: Vec<crate::ir::ComponentDef>,
+    globals: Vec<crate::ir::GlobalConst>,
+    styles: Vec<crate::ir::StyleDecl>,
     files: Vec<PathBuf>,
 }
 
@@ -101,12 +103,16 @@ pub fn resolve_imports_all(
         seen: HashMap::new(),
         stack: vec![(root_id.clone(), file.to_string())],
         components: root.components,
+        globals: root.globals,
+        styles: root.styles,
         files: vec![root_id],
     };
     r.seen.insert(r.files[0].clone(), ());
     let mut errors = Vec::new();
     r.collect(file, &root.imports, 1, &mut errors);
     app.components = r.components;
+    app.globals = r.globals;
+    app.styles.extend(r.styles);
     app.imports.clear();
     (
         Some(ResolvedImports {
@@ -177,6 +183,8 @@ impl Resolver<'_> {
             }
             self.files.push(id.clone());
             self.components.extend(seq.components);
+            self.globals.extend(seq.globals);
+            self.styles.extend(seq.styles);
             self.stack.push((id, display.clone()));
             self.collect(&display, &seq.imports, depth + 1, errors);
             self.stack.pop();
