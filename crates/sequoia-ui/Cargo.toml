@@ -14,6 +14,7 @@ readme = "README.md"
 sequoia-animation = { workspace = true }
 sequoia-assets = { workspace = true }
 sequoia-async = { workspace = true }
+sequoia-buffer = { workspace = true }
 sequoia-core = { workspace = true }
 sequoia-draw = { workspace = true }
 sequoia-elements = { workspace = true }

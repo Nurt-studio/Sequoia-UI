@@ -10,6 +10,7 @@ use sequoia_input::{
 use sequoia_layout::{LayoutCtx, LayoutStyle};
 use sequoia_reactive::Signal;
 use sequoia_style::{TextAreaStyle, Theme, VisualState};
+use sequoia_text::{RichAlign, styled_spans_to_text_spans};
 use sequoia_view::{AnyView, EventCtx, FontWeight, PaintCtx, Unit, View, WrapMode};
 
 use crate::buffer::{BufferEngine, StyledDoc};
@@ -3809,6 +3810,7 @@ impl View for TextArea {
             }
         }
 
+        let styled_doc = matches!(self.source, DocSource::Styled(_));
         if layout.text.is_empty() && preedit.is_empty() && !self.placeholder.is_empty() {
             for (row, line) in split_lines(&self.placeholder).iter().enumerate() {
                 if row < first_row || row > last_row {
@@ -3828,9 +3830,6 @@ impl View for TextArea {
                     continue;
                 };
                 let line = layout.row_text(row);
-                if line.is_empty() {
-                    continue;
-                }
                 if ri == caret_row && composing && ctx.state.focused {
                     let line_chars = line.chars().count();
                     let end_col = comp_end.saturating_sub(row.start).min(line_chars);
@@ -3864,6 +3863,20 @@ impl View for TextArea {
                         text_color,
                         0.0,
                     );
+                } else if line.is_empty() {
+                    continue;
+                } else if styled_doc {
+                    let row_spans = self.with_state(|s| {
+                        let rs = s.engine.to_bytes(row.start);
+                        let re = s.engine.to_bytes(row.end);
+                        s.engine.styled_buffer().spans_for_line(rs..re)
+                    });
+                    let row_byte_start = self.with_state(|s| s.engine.to_bytes(row.start));
+                    let row_text_str = layout.row_text(row);
+                    let tspans = styled_spans_to_text_spans(&row_text_str, row_byte_start, &row_spans);
+                    let wrap_w = if self.soft_wrap { width.max(1.0) } else { 1_000_000.0 };
+                    let rich = ctx.shape_rich_full(&tspans, size, wrap_w, self.wrap_mode, 0.0, RichAlign::Left);
+                    ctx.draw_rich(&rich, (ox, top_at(ri)), text_color);
                 } else {
                     ctx.draw_text_weighted(&line, (ox, baseline_at(ri)), size, weight, text_color);
                 }
