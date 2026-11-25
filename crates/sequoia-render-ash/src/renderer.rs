@@ -25,7 +25,7 @@ use sequoia_view::SurfaceDraw;
 
 use crate::scene::{
     BLIT_BYTES, BlitQuad, GLYPH_BYTES, GRADIENT_BYTES, GpuQuad, QUAD_BYTES, Run, Scene, SceneInput,
-    build_scene, decode_image, item_opacities,
+    build_scene, decode_image, item_opacities, target_from_key,
 };
 use crate::shader::compile_render_module;
 use crate::surface::{
@@ -597,21 +597,24 @@ impl AshRenderer {
         let present_mode =
             crate::options::choose_present_mode(&present_modes, self.options.present_mode);
 
-        let mut extent = capabilities.current_extent;
-        if extent.width == u32::MAX || extent.height == u32::MAX {
-            extent = vk::Extent2D {
-                width: width.clamp(
+        // `current_extent` can lag behind the window during a live resize.
+        // Always size the swapchain from the requested (winit-reported) size,
+        // otherwise the UI is laid out for the new size but presented into an
+        // old-sized image, which shows up as stretched rows and black strips.
+        let extent = vk::Extent2D {
+            width: width
+                .clamp(
                     capabilities.min_image_extent.width,
                     capabilities.max_image_extent.width,
-                ),
-                height: height.clamp(
+                )
+                .max(1),
+            height: height
+                .clamp(
                     capabilities.min_image_extent.height,
                     capabilities.max_image_extent.height,
-                ),
-            };
-        }
-        extent.width = extent.width.max(1);
-        extent.height = extent.height.max(1);
+                )
+                .max(1),
+        };
 
         let mut image_count = capabilities.min_image_count;
         if capabilities.max_image_count > 0 {
@@ -1556,7 +1559,40 @@ impl AshRenderer {
         marks
     }
 
+    /// Drops offscreen surface textures that no longer belong to a live
+    /// [`AshSurface`] view.
+    ///
+    /// The texture key is the surface renderer's address, so rebuilding a
+    /// view (for example when its parent re-runs a rebuild closure) produces
+    /// a new key. Without eviction those stale targets - and their descriptor
+    /// sets - pile up until the descriptor pool is exhausted and the renderer
+    /// can no longer present a frame. This is safe here because
+    /// `render_with_damage_regions` waits for the in-flight fence before
+    /// collecting surfaces.
+    fn evict_stale_surface_textures(&mut self) {
+        let live: HashSet<usize> = self
+            .surface_jobs
+            .iter()
+            .filter(|job| job.cached)
+            .map(|job| job.binding.key)
+            .collect();
+        let stale: Vec<usize> = self
+            .surface_textures
+            .keys()
+            .copied()
+            .filter(|key| !live.contains(key))
+            .collect();
+        for key in stale {
+            if let Some(texture) = self.surface_textures.remove(&key) {
+                // The fence wait above guarantees no submitted frame still
+                // references a texture that is absent from the current jobs.
+                unsafe { self.destroy_render_target(texture) };
+            }
+        }
+    }
+
     fn prepare_surface_scene(&mut self) -> Result<(), AshError> {
+        self.evict_stale_surface_textures();
         for index in 0..self.surface_jobs.len() {
             let (rect, frame, scale, key, cached, content, format) = {
                 let job = &self.surface_jobs[index];
@@ -1859,7 +1895,9 @@ impl AshRenderer {
                 self.update_screen(pass.screen_slot, pass.extent.width, pass.extent.height);
             }
             for job in &self.surface_jobs {
-                self.update_screen(job.slot, job.content.width, job.content.height);
+                if job.cached {
+                    self.update_screen(job.slot, job.content.width, job.content.height);
+                }
             }
         }
 
@@ -1996,6 +2034,8 @@ impl AshRenderer {
                         };
                         let set = if key & SURFACE_KEY_BIT != 0 {
                             self.surface_blits.get(key).copied()
+                        } else if let Some(target) = target_from_key(*key) {
+                            self.render_targets.get(&target).map(|cached| cached.set)
                         } else {
                             self.images.get(key).map(|cached| cached.texture.set)
                         };
@@ -2101,6 +2141,7 @@ impl AshRenderer {
                 );
                 device.cmd_draw(command_buffer, 4, 1, 0, index);
             }
+            self.bind_engine_state(command_buffer, extent, scissor, screen_slot);
             return;
         }
         let mut frame = AshFrame {

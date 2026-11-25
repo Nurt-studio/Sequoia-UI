@@ -166,6 +166,19 @@ pub(crate) fn target_key(target: RenderTargetId) -> u64 {
     TARGET_KEY_BIT | format | raw
 }
 
+pub(crate) fn target_from_key(key: u64) -> Option<RenderTargetId> {
+    if key & TARGET_KEY_BIT == 0 {
+        return None;
+    }
+    let raw = key & !(TARGET_KEY_BIT | TARGET_FORMAT_BIT);
+    let format = if key & TARGET_FORMAT_BIT != 0 {
+        TargetFormat::Rgba16Float
+    } else {
+        TargetFormat::Rgba8
+    };
+    Some(RenderTargetId::with_format(raw, format))
+}
+
 pub(crate) struct SceneInput<'a> {
     pub items: &'a [RenderItem],
     pub clips: &'a [Option<sequoia_core::RoundedClip>],
@@ -645,4 +658,21 @@ fn image_dims_allowed(width: u32, height: u32) -> bool {
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .is_some_and(|bytes| bytes <= MAX_IMAGE_BYTES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_keys_round_trip_and_do_not_collide_with_image_keys() {
+        let target = RenderTargetId::new(7);
+        let hdr = RenderTargetId::with_format(7, TargetFormat::Rgba16Float);
+        let key = target_key(target);
+        assert_eq!(target_from_key(key), Some(target));
+        assert_eq!(target_from_key(target_key(hdr)), Some(hdr));
+        assert_ne!(key, target_key(hdr));
+        assert_eq!(target_from_key(7), None);
+        assert_ne!(key, target.get());
+    }
 }
