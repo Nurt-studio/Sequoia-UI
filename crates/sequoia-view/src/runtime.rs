@@ -3108,6 +3108,7 @@ impl Runtime {
         let st = self.inner.interact.get();
         let mut vs = VisualState::default();
         vs.hovered = self.hovered_within(el, st.hovered);
+        vs.hover_self = st.hovered == Some(el);
         vs.pressed = st.pressed == Some(el);
         vs.focused = st.focus == Some(el);
         (vs, st.hovered == Some(el))
@@ -3268,7 +3269,7 @@ impl Runtime {
         self.request_redraw();
     }
 
-    pub(crate) fn measure_node(
+    pub fn measure_node(
         &self,
         el: ElementId,
         constraints: Constraints,
@@ -3277,7 +3278,7 @@ impl Runtime {
         self.measure(el, constraints, ctx)
     }
 
-    pub(crate) fn arrange_node(&self, el: ElementId, rect: Rect, ctx: &mut LayoutCtx) {
+    pub fn arrange_node(&self, el: ElementId, rect: Rect, ctx: &mut LayoutCtx) {
         self.arrange(el, rect, ctx)
     }
 
