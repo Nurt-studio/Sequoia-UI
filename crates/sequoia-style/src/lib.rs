@@ -166,6 +166,8 @@ pub const ACCENT_ACTIVE: Color = Color::rgb8(0xE8, 0x84, 0x2C);
 pub struct VisualState {
     pub hovered: bool,
 
+    pub hover_self: bool,
+
     pub pressed: bool,
 
     pub focused: bool,

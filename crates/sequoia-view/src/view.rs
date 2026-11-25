@@ -241,6 +241,17 @@ pub trait View {
         true
     }
 
+    /// Hit-test only the view's own rect, ignoring children. Used by
+    /// containers that need pointer handling on a specific sub-region (e.g.
+    /// split-panel handles) without stealing hits from their children.
+    fn hit_test_self(&self, _pos: sequoia_core::Point, _rect: Rect) -> bool {
+        false
+    }
+
+    fn hit_test_self_only(&self) -> bool {
+        false
+    }
+
     fn test_id(&self) -> Option<String> {
         None
     }

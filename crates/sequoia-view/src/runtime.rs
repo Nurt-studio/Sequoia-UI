@@ -740,8 +740,8 @@ impl Runtime {
     ///
     /// Animated sizes feed `layout_style_ctx`, so the cached measurement of the
     /// animated element and of its ancestors is stale. Only those chains are
-    /// dropped: clearing the whole map made every other element — and every
-    /// text run in the scene — measure and shape again on each animated frame.
+    /// dropped: clearing the whole map made every other element ÔÇö and every
+    /// text run in the scene ÔÇö measure and shape again on each animated frame.
     /// When most of the tree animates at once every entry misses anyway, and
     /// walking thousands of chains costs more than the reset it replaces, so
     /// that case still clears the map.
@@ -1752,6 +1752,12 @@ impl Runtime {
         if !rect.contains(pos) {
             return None;
         }
+        let v = self.view_rc(el);
+        let self_only = v.as_ref().is_some_and(|v| v.hit_test_self_only_erased());
+        let self_hit = v.as_ref().is_some_and(|v| v.hit_test_self_erased(pos, rect));
+        if self_only && self_hit {
+            return Some(el);
+        }
         for i in (0..self.children_len(el)).rev() {
             if let Some(c) = self.child_at(el, i)
                 && let Some(h) = self.hit_rec_depth(c, pos, depth + 1)
@@ -1759,13 +1765,21 @@ impl Runtime {
                 return Some(h);
             }
         }
-        let hitable = self
-            .view_rc(el)
+        let hitable = v
+            .as_ref()
             .map(|v| v.hit_testable_erased())
             .unwrap_or(true);
-        if hitable { Some(el) } else { None }
+        if !hitable {
+            return None;
+        }
+        if self_only {
+            return None;
+        }
+        if self_hit {
+            return Some(el);
+        }
+        Some(el)
     }
-
     /// Moves the pointer without keyboard modifiers.
     ///
     /// Prefer [`Runtime::pointer_move_with_mods`] on platforms that track
@@ -2266,7 +2280,7 @@ impl Runtime {
             .borrow_mut()
             .mark(Dirty::PAINT | Dirty::OVERLAY);
         // Transient overlays paint in exactly one frame, so they need a frame
-        // request just like persistent ones — without it the event that opened
+        // request just like persistent ones ÔÇö without it the event that opened
         // the overlay never scheduled the paint that would show it.
         self.request_redraw();
         id
@@ -3330,7 +3344,7 @@ impl Runtime {
         let type_name = self.type_name_of(root).unwrap_or_else(|| "?".into());
         log::warn!(
             "sequoia-view: root `{type_name}` has no fill_size (width_fill={fill_w}, height_fill={fill_h}); \
-             measured {measured:?} with window {:?} â€” unpainted background. Add `.fill_size()` to the root.",
+             measured {measured:?} with window {:?} ├óÔéČÔÇŁ unpainted background. Add `.fill_size()` to the root.",
             bounds.size
         );
         false
@@ -5953,7 +5967,7 @@ impl Runtime {
     ) {
         if level > MAX_TREE_WALK_DEPTH {
             log::warn!(
-                "sequoia-view: paint recursion deeper than {MAX_TREE_WALK_DEPTH} levels — \
+                "sequoia-view: paint recursion deeper than {MAX_TREE_WALK_DEPTH} levels ÔÇö \
                  skipping subtree"
             );
             return;

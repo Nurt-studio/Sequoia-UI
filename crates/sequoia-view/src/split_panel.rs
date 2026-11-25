@@ -20,7 +20,7 @@ const LINE_IDLE: f32 = 1.0;
 
 const LINE_ACTIVE: f32 = 2.0;
 
-const GRAB_PAD: f32 = 6.0;
+const GRAB_PAD: f32 = 8.0;
 
 const IDLE_COLOR: Color = Color::rgb8(0x75, 0x75, 0x75);
 
@@ -71,6 +71,7 @@ pub struct SplitPanel {
     layout: LayoutStyle,
     deco: BoxStyle,
     drag: Rc<Cell<Option<SplitDrag>>>,
+    hover_handle: Rc<Cell<bool>>,
 }
 
 impl SplitPanel {
@@ -93,6 +94,7 @@ impl SplitPanel {
             },
             deco: BoxStyle::new(),
             drag: Rc::new(Cell::new(None)),
+            hover_handle: Rc::new(Cell::new(false)),
         }
     }
 
@@ -496,15 +498,26 @@ impl View for SplitPanel {
     fn has_visual_state(&self) -> bool {
         true
     }
+    fn hit_test_self(&self, pos: sequoia_core::Point, rect: Rect) -> bool {
+        if !self.first.is_some() || !self.second.is_some() {
+            return false;
+        }
+        let content = self.content_rect(rect);
+        let (lo, hi) = self.handle_range(content);
+        let p = self.axis_pos(pos.x, pos.y);
+        p >= lo - GRAB_PAD && p <= hi + GRAB_PAD
+    }
+    fn hit_test_self_only(&self) -> bool {
+        true
+    }
     fn cursor_icon(&self, state: VisualState) -> CursorIcon {
-        if self.drag.get().is_some() || state.pressed || state.hovered {
-            match self.axis {
+        if self.drag.get().is_some() || state.pressed || state.hover_self {
+            return match self.axis {
                 Axis::Horizontal => CursorIcon::ColResize,
                 Axis::Vertical => CursorIcon::RowResize,
-            }
-        } else {
-            CursorIcon::Default
+            };
         }
+        CursorIcon::Default
     }
     fn arrange_override(
         &self,
@@ -593,15 +606,20 @@ impl View for SplitPanel {
                 }
             }
             Event::Pointer(PointerEvent::Move { pos, .. }) => {
+                let content = self.content_rect(ctx.rect);
+                let (lo, hi) = self.handle_range(content);
+                let p = self.axis_pos(pos.x, pos.y);
+                let on_handle = p >= lo - GRAB_PAD && p <= hi + GRAB_PAD;
+                if self.hover_handle.get() != on_handle {
+                    self.hover_handle.set(on_handle);
+                }
                 if let Some(st) = self.drag.get() {
-                    let content = self.content_rect(ctx.rect);
                     let total = match self.axis {
                         Axis::Horizontal => content.size.width,
                         Axis::Vertical => content.size.height,
                     };
                     let avail = (total - self.resolved_handle_width()).max(0.0);
                     if avail > 0.0 {
-                        let p = self.axis_pos(pos.x, pos.y);
                         let next = st.fraction + (p - st.origin) / avail;
                         self.fraction.set(next.clamp(0.0, 1.0));
                     }
@@ -610,12 +628,18 @@ impl View for SplitPanel {
             }
             Event::Pointer(PointerEvent::Up {
                 button: PointerButton::Left,
+                pos,
                 ..
             }) => {
                 self.drag.set(None);
+                let content = self.content_rect(ctx.rect);
+                let (lo, hi) = self.handle_range(content);
+                let p = self.axis_pos(pos.x, pos.y);
+                self.hover_handle.set(p >= lo - GRAB_PAD && p <= hi + GRAB_PAD);
             }
             Event::Pointer(PointerEvent::Cancel) => {
                 self.drag.set(None);
+                self.hover_handle.set(false);
             }
             _ => {}
         }
@@ -631,7 +655,7 @@ impl View for SplitPanel {
         if hw <= 0.0 {
             return;
         }
-        let active = self.drag.get().is_some() || ctx.state.pressed || ctx.state.hovered;
+        let active = self.drag.get().is_some() || ctx.state.hover_self;
         let (w, c) = if active {
             (LINE_ACTIVE, self.resolved_handle_active())
         } else {

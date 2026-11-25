@@ -1,7 +1,7 @@
 use std::any::{Any, TypeId};
 use std::rc::Rc;
 
-use sequoia_core::{Dirty, Rect, Size, Vec2};
+use sequoia_core::{Dirty, Point, Rect, Size, Vec2};
 use sequoia_input::{CursorIcon, Event};
 use sequoia_style::{Filter, VisualState};
 
@@ -65,6 +65,8 @@ pub(crate) trait ErasedView: 'static {
     fn reuse_state_erased(&self, old: &dyn ErasedView);
     fn as_any(&self) -> &dyn Any;
     fn hit_testable_erased(&self) -> bool;
+    fn hit_test_self_erased(&self, pos: Point, rect: Rect) -> bool;
+    fn hit_test_self_only_erased(&self) -> bool;
     fn test_id_erased(&self) -> Option<String>;
     fn focusable_erased(&self) -> bool;
     fn focus_trap_erased(&self) -> bool;
@@ -230,6 +232,12 @@ impl<V: View + 'static> ErasedView for V {
     fn hit_testable_erased(&self) -> bool {
         View::hit_testable(self) && View::layout_style(self).hit_testable
     }
+    fn hit_test_self_erased(&self, pos: Point, rect: Rect) -> bool {
+        View::hit_test_self(self, pos, rect)
+    }
+    fn hit_test_self_only_erased(&self) -> bool {
+        View::hit_test_self_only(self)
+    }
     fn test_id_erased(&self) -> Option<String> {
         View::test_id(self)
     }
@@ -389,6 +397,12 @@ impl View for AnyView {
     fn reuse_state(&self, _old: &Self) {}
     fn hit_testable(&self) -> bool {
         self.0.hit_testable_erased()
+    }
+    fn hit_test_self(&self, pos: Point, rect: Rect) -> bool {
+        self.0.hit_test_self_erased(pos, rect)
+    }
+    fn hit_test_self_only(&self) -> bool {
+        self.0.hit_test_self_only_erased()
     }
     fn test_id(&self) -> Option<String> {
         self.0.test_id_erased()
