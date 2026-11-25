@@ -31,7 +31,7 @@
 	<div class="hero-visual">
 		<div class="hero-glow" aria-hidden="true"></div>
 		<div class="hero-frame">
-			<img src={heroImage} alt="The Vision Design editor, built with SequoiaUI" />
+			<img src={heroImage} alt="Example design-editor layout" />
 		</div>
 	</div>
 </section>

@@ -29,7 +29,7 @@
 			icon: '🧩',
 			tag: 'Guide',
 			title: 'Docking and IDE-style layouts',
-			desc: 'DockArea, DockPanel, SplitPanel and floating windows, with dock state that can be encoded and restored. The vision-design example uses the same public API.',
+			desc: 'DockArea, DockPanel, SplitPanel and floating windows, with dock state that can be encoded and restored. The dock example uses the same public API.',
 			href: `${BOOK}guides/docking.html`,
 			bg: 'linear-gradient(135deg, #98c379, #6b9e52)'
 		},

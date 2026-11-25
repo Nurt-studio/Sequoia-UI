@@ -189,8 +189,8 @@ cargo run -p sequoia-ui --example wgpu_surface_cached
 
 `showcase` is the broadest widget tour. `form` and `photo_lab` are smaller
 focused applications, and `seq_dashboard` pairs a `.seq` declaration with a
-typed Rust host. The repository root also contains `vision-design` and `paint`,
-two complete desktop applications built with the same public API.
+typed Rust host. The repository root also contains `paint`, a complete desktop
+application built with the same public API.
 
 ## Experimental `.seq` support
 

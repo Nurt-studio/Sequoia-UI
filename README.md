@@ -10,13 +10,11 @@ Virtual DOM, no WebView, and no JavaScript runtime.
 [crates.io](https://crates.io/crates/sequoia-ui)
 
 <p align="center">
-  <img src="docs/src/assets/vision-design.png" alt="Vision Design editor built with Sequoia" width="900">
+  <img src="docs/src/assets/vision-design.png" alt="Example design-editor layout" width="900">
 </p>
 
-*Vision Design is a complete design-tool example in this repository. It uses
-the same public API that ships in `sequoia-ui`. The screenshot above is
-rendered headlessly by `cargo run -p vision-design --bin render`, so it always
-matches the code in `example/vision-design`.*
+*An example editor layout showing the kind of desktop UI Sequoia can build.
+See `paint` for a runnable application using the same public API.*
 
 ## What you get
 
@@ -230,7 +228,6 @@ The repository contains runnable examples that need no extra setup. Run them
 from the workspace root.
 
 ```text
-cargo run -p vision-design
 cargo run -p paint
 cargo run -p sequoia-ui --example counter
 cargo run -p sequoia-ui --example layout
@@ -242,8 +239,6 @@ cargo run -p sequoia-ui --example split-panel
 cargo run -p sequoia-ui --example wgpu_surface
 ```
 
-- `vision-design` is the editor in the screenshot above: canvas, layers,
-  property inspector, and code generation.
 - `paint` is a larger desktop app with a dock layout, toolbars, and canvas
   tools.
 - `showcase` is a broad tour of the widget library.

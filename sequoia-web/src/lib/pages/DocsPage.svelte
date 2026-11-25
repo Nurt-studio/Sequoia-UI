@@ -515,8 +515,7 @@ cargo run -p sequoia-ui --example layout
 cargo run -p sequoia-ui --example photo_lab
 cargo run -p sequoia-ui --example seq_dashboard
 cargo run -p sequoia-ui --example split-panel
-cargo run -p sequoia-ui --example wgpu_surface
-cargo run -p vision-design`;
+cargo run -p sequoia-ui --example wgpu_surface`;
 
 	const faqs = [
 		{
@@ -1321,8 +1320,7 @@ cargo run -p vision-design`;
 
 		<p>
 			<strong>showcase</strong> is a tour of the widget library; <strong>form</strong>,
-			<strong>photo_lab</strong> and <strong>seq_dashboard</strong> are small complete apps; and
-			<strong>vision-design</strong> is the editor in the screenshot on the home page.
+			<strong>photo_lab</strong> and <strong>seq_dashboard</strong> are small complete apps.
 		</p>
 
 		<h2 id="api-reference">API Reference</h2>
