@@ -1968,7 +1968,7 @@ impl TextSystem {
             let y = if self.subpixel_y {
                 oy + g.y
             } else {
-                (oy + g.y).trunc()
+                (oy + g.y).round()
             };
             let (key, x_int, y_int) = CacheKey::new(
                 g.key.font_id,
@@ -2726,7 +2726,7 @@ impl TextSystem {
             let y = if self.subpixel_y {
                 oy + g.y
             } else {
-                (oy + g.y).trunc()
+                (oy + g.y).round()
             };
             let (key, x_int, y_int) = CacheKey::new(
                 g.key.font_id,
@@ -3309,7 +3309,7 @@ impl TextSystem {
                 let y = if self.subpixel_y {
                     oy + g.y
                 } else {
-                    (oy + g.y).trunc()
+                    (oy + g.y).round()
                 };
                 let (key, x_int, y_int) = CacheKey::new(
                     g.key.font_id,
