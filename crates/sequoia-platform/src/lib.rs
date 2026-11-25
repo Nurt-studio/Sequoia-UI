@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1189,6 +1190,41 @@ fn sanitize_scale(scale: f64) -> f32 {
     if s.is_finite() && s > 0.0 { s } else { 1.0 }
 }
 
+/// Smallest accepted [`set_ui_scale`] multiplier.
+pub const UI_SCALE_MIN: f32 = 0.5;
+/// Largest accepted [`set_ui_scale`] multiplier.
+pub const UI_SCALE_MAX: f32 = 3.0;
+
+/// Whole-UI scale multiplier applied on top of the window scale factor.
+///
+/// Unlike [`App::scale_factor`], which is fixed when the window is created,
+/// this can change while the app is running: the next frame lays the UI out in
+/// `physical / (window scale * ui_scale)` logical points and rasterizes glyphs
+/// at the combined scale. Apps using [`RedrawMode::OnDemand`] must also request
+/// a redraw.
+static UI_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0f32
+
+/// Current whole-UI scale multiplier (always within [`UI_SCALE_MIN`]..=[`UI_SCALE_MAX`]).
+pub fn ui_scale() -> f32 {
+    let s = f32::from_bits(UI_SCALE_BITS.load(Ordering::Relaxed));
+    if s.is_finite() {
+        s.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    } else {
+        1.0
+    }
+}
+
+/// Sets the whole-UI scale multiplier applied on top of the window scale factor.
+///
+/// Non-finite and non-positive values are ignored; larger values are clamped to
+/// [`UI_SCALE_MIN`]..=[`UI_SCALE_MAX`].
+pub fn set_ui_scale(scale: f32) {
+    if scale.is_finite() && scale > 0.0 {
+        let bits = scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX).to_bits();
+        UI_SCALE_BITS.store(bits, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct PaintGate {
     requested: bool,
@@ -1332,6 +1368,9 @@ struct WindowState {
     mods: Modifiers,
     wheel_seen: WheelDedupe,
 
+    /// Window/OS scale factor, before the runtime [`ui_scale`] multiplier.
+    dpi_scale: f32,
+    /// Effective scale: `dpi_scale * ui_scale()`.
     scale: f32,
 
     last_cursor: Option<winit::window::CursorIcon>,
@@ -1408,7 +1447,11 @@ impl WindowState {
         }
         t = Instant::now();
         let size = self.window.inner_size();
-        let s = self.scale;
+        let s = sanitize_scale(f64::from(self.dpi_scale * ui_scale()));
+        if self.scale != s {
+            self.scale = s;
+            self.text.set_scale_factor(s);
+        }
         self.rt.set_scale(s);
         let bounds = Rect::from_xywh(0.0, 0.0, size.width as f32 / s, size.height as f32 / s);
         self.rt.layout(bounds, &mut self.text);
@@ -1420,6 +1463,12 @@ impl WindowState {
         self.list.clear();
         let mut epoch = self.text.atlas().epoch();
         let mut passes = 1;
+        // The ash renderer clears and repaints the whole swapchain; partial
+        // damage would leave most of the frame empty because the render list
+        // is culled to those regions. Force a full repaint for that backend.
+        if matches!(self.gpu, WindowRenderer::Ash { .. }) {
+            self.rt.mark_full_damage();
+        }
         // `paint_if_dirty` clears the tracker, so capture the regions first.
         let damage = self.rt.damage_regions();
         let outcome = self.rt.paint_if_dirty(&mut self.list, &mut self.text);
@@ -1436,6 +1485,18 @@ impl WindowState {
             self.rt
                 .paint_region(&mut self.list, &mut self.text, CullCtx::ENABLED);
             passes += 1;
+        }
+        {
+            static LAST: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(usize::MAX);
+            let last = LAST.swap(passes, std::sync::atomic::Ordering::Relaxed);
+            if passes != last {
+                eprintln!(
+                    "[diag] atlas repaint passes={passes} atlas={:?} epoch={}",
+                    self.text.atlas().size(),
+                    self.text.atlas().epoch()
+                );
+            }
         }
         let surfaces = self.rt.take_surface_draws();
         let paint_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -2146,6 +2207,7 @@ impl PlatformApp {
             cursor: Point::ZERO,
             mods: Modifiers::NONE,
             wheel_seen: WheelDedupe::default(),
+            dpi_scale: scale,
             scale,
             last_cursor: None,
             ime_allowed: false,
@@ -2560,9 +2622,9 @@ impl ApplicationHandler<JobWake> for PlatformApp {
 
                 WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                     if ws.settings.scale_override.is_none() {
-                        ws.scale = sanitize_scale(scale_factor);
-                        ws.text.set_scale_factor(ws.scale);
-                        ws.rt.mark_full_damage();
+                        // Keep the DPI factor separate so the runtime UI scale
+                        // multiplier is applied on top by the next frame.
+                        ws.dpi_scale = sanitize_scale(scale_factor);
                         ws.draw_frame(wid);
                         ws.request_redraw();
                     }
