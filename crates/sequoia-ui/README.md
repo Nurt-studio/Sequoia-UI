@@ -39,7 +39,7 @@ directly on the GPU with `wgpu`.
 
 ```toml
 [dependencies]
-sequoia-ui = "0.1.6"
+sequoia-ui = "0.1.7"
 ```
 
 Requires Rust 1.88 or newer.

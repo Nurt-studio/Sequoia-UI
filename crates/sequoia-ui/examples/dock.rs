@@ -225,7 +225,7 @@ fn inspector() -> AnyView {
 fn console() -> AnyView {
     let lines = [
         "$ cargo run --example dock -p sequoia-ui",
-        "   Compiling sequoia-ui v0.1.6",
+        "   Compiling sequoia-ui v0.1.7",
         "   Finished dev profile",
         "",
         "Drag a tab to dock, split, or float a panel.",

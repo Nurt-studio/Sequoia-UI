@@ -170,7 +170,7 @@
 
 	const installHtml = `<span class="cm"># Cargo.toml</span>
 [dependencies]
-sequoia-ui = <span class="str">"0.1.6"</span>`;
+sequoia-ui = <span class="str">"0.1.7"</span>`;
 
 	const cargoHtml = `cargo new my-app
 <span class="kw">cd</span> my-app
@@ -608,7 +608,7 @@ cargo run -p sequoia-ui --example wgpu_surface`;
 		</p>
 
 		<div class="hero-meta">
-			<span class="meta-chip"><strong>v0.1.6</strong> current release</span>
+			<span class="meta-chip"><strong>v0.1.7</strong> current release</span>
 			<span class="meta-chip">Rust 1.88+</span>
 			<span class="meta-chip">Windows · macOS · Linux</span>
 			<span class="meta-chip">MIT licensed</span>
