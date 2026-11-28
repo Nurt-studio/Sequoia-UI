@@ -7,11 +7,11 @@ pub use sequoia_async::{
     AsyncRuntime, AsyncState, Debouncer, Emitter, Resource, ScopedTask, SignalAsyncExt, TaskHandle,
     TaskId, Throttler, sleep, timeout,
 };
+pub use sequoia_buffer as buffer;
 pub use sequoia_core as core;
 pub use sequoia_core::WindowId;
 pub use sequoia_draw as draw;
 pub use sequoia_elements as elements;
-pub use sequoia_buffer as buffer;
 pub use sequoia_export as export;
 pub use sequoia_input as input;
 pub use sequoia_layout as layout;
@@ -77,7 +77,7 @@ pub mod prelude {
         DragValue, DragValueVariant, Draggable, Drawer, DrawerSide, DropdownButton, Droppable,
         Field, FloatingMenu, Form, Kbd, MenuBar, Modal, ModalScrim, MultiSelect, NumberField,
         PIPETTE_SVG, Picker, PickerFloat, PopupState, ProgressBar, RadioButton, RadioGroup,
-        ResizeHandle, Sheet, SheetSide, Skeleton, Slider, Slider1D, Spinner, SpanAttr, StyledDoc,
+        ResizeHandle, Sheet, SheetSide, Skeleton, Slider, Slider1D, SpanAttr, Spinner, StyledDoc,
         StyledSpan, SvPad, Switch, TabStrip, TabTear, TextArea, TextField, Toast, ToastKind,
         ToastQueue, ToastStack, Tooltip, ValidField, WindowControls,
     };

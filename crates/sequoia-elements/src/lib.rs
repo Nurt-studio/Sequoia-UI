@@ -69,6 +69,7 @@ pub use primitives::{Deco, PRESS_BLEND_RATE};
 pub use progress::{ProgressBar, Skeleton, Spinner};
 pub use radio::{RadioButton, RadioGroup};
 pub use resize_handle::ResizeHandle;
+pub use sequoia_buffer::{SpanAttr, StyledSpan};
 pub use sequoia_style::{
     AvatarStyle, BadgeStyle, ButtonStyle, CheckboxStyle, ChipStyle, ContextMenuStyle,
     DIALOG_DANGER, DialogStyle, DividerStyle, DragValueStyle, DrawerStyle, FORM_ERROR, FormStyle,
@@ -84,7 +85,6 @@ pub use svpad::{HEIGHT as SVPAD_HEIGHT, KNOB_R as SVPAD_KNOB_R, SvPad};
 pub use switch::Switch;
 pub use tab_strip::{TabStrip, TabTear};
 pub use text_area::TextArea;
-pub use sequoia_buffer::{SpanAttr, StyledSpan};
 pub use text_field::TextField;
 pub use toast::{DEFAULT_MAX_VISIBLE, DEFAULT_TTL, Toast, ToastKind, ToastQueue, ToastStack};
 pub use tooltip::Tooltip;
@@ -93,6 +93,7 @@ pub use window_controls::WindowControls;
 pub mod prelude {
     pub use crate::avatar::{Avatar, avatar_color_for, initials_for};
     pub use crate::badge::{Badge, badge_label};
+    pub use crate::buffer::StyledDoc;
     pub use crate::button::Button;
     pub use crate::checkbox::Checkbox;
     pub use crate::chip::{Chip, remove_hit_rect};
@@ -126,12 +127,11 @@ pub mod prelude {
     pub use crate::switch::Switch;
     pub use crate::tab_strip::{TabStrip, TabTear};
     pub use crate::text_area::TextArea;
-    pub use crate::buffer::StyledDoc;
-    pub use sequoia_buffer::{SpanAttr, StyledSpan};
     pub use crate::text_field::TextField;
     pub use crate::toast::{Toast, ToastKind, ToastQueue, ToastStack};
     pub use crate::tooltip::Tooltip;
     pub use crate::window_controls::WindowControls;
+    pub use sequoia_buffer::{SpanAttr, StyledSpan};
     pub use sequoia_input::{
         CursorIcon, Event, EventPhase, Key, KeyEvent, Modifiers, PointerButton, PointerEvent,
     };

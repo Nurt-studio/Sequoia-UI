@@ -635,7 +635,8 @@ impl View for SplitPanel {
                 let content = self.content_rect(ctx.rect);
                 let (lo, hi) = self.handle_range(content);
                 let p = self.axis_pos(pos.x, pos.y);
-                self.hover_handle.set(p >= lo - GRAB_PAD && p <= hi + GRAB_PAD);
+                self.hover_handle
+                    .set(p >= lo - GRAB_PAD && p <= hi + GRAB_PAD);
             }
             Event::Pointer(PointerEvent::Cancel) => {
                 self.drag.set(None);

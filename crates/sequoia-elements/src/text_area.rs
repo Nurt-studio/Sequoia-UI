@@ -3873,9 +3873,21 @@ impl View for TextArea {
                     });
                     let row_byte_start = self.with_state(|s| s.engine.to_bytes(row.start));
                     let row_text_str = layout.row_text(row);
-                    let tspans = styled_spans_to_text_spans(&row_text_str, row_byte_start, &row_spans);
-                    let wrap_w = if self.soft_wrap { width.max(1.0) } else { 1_000_000.0 };
-                    let rich = ctx.shape_rich_full(&tspans, size, wrap_w, self.wrap_mode, 0.0, RichAlign::Left);
+                    let tspans =
+                        styled_spans_to_text_spans(&row_text_str, row_byte_start, &row_spans);
+                    let wrap_w = if self.soft_wrap {
+                        width.max(1.0)
+                    } else {
+                        1_000_000.0
+                    };
+                    let rich = ctx.shape_rich_full(
+                        &tspans,
+                        size,
+                        wrap_w,
+                        self.wrap_mode,
+                        0.0,
+                        RichAlign::Left,
+                    );
                     ctx.draw_rich(&rich, (ox, top_at(ri)), text_color);
                 } else {
                     ctx.draw_text_weighted(&line, (ox, baseline_at(ri)), size, weight, text_color);

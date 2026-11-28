@@ -1754,7 +1754,9 @@ impl Runtime {
         }
         let v = self.view_rc(el);
         let self_only = v.as_ref().is_some_and(|v| v.hit_test_self_only_erased());
-        let self_hit = v.as_ref().is_some_and(|v| v.hit_test_self_erased(pos, rect));
+        let self_hit = v
+            .as_ref()
+            .is_some_and(|v| v.hit_test_self_erased(pos, rect));
         if self_only && self_hit {
             return Some(el);
         }
@@ -1765,10 +1767,7 @@ impl Runtime {
                 return Some(h);
             }
         }
-        let hitable = v
-            .as_ref()
-            .map(|v| v.hit_testable_erased())
-            .unwrap_or(true);
+        let hitable = v.as_ref().map(|v| v.hit_testable_erased()).unwrap_or(true);
         if !hitable {
             return None;
         }
