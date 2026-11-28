@@ -713,9 +713,16 @@ const surfaceHtml = `<span class="kw">use</span> sequoia_ui::platform::{WgpuFram
 			<span class="label">← Previous</span>
 			<span class="title">All release notes</span>
 		</a>
-		<a class="release-nav-card next" href={`${BOOK}guides/export.html`} target="_blank" rel="noreferrer">
+		<a
+			class="release-nav-card next"
+			href="/"
+			onclick={(e) => {
+				e.preventDefault();
+				nav.page = 'release-0.1.7';
+			}}
+		>
 			<span class="label">Next →</span>
-			<span class="title">Export guide in the book</span>
+			<span class="title">0.1.7 release notes</span>
 		</a>
 	</div>
 </article>

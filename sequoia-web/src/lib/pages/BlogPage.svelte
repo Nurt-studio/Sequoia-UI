@@ -81,21 +81,20 @@
 		<div class="blog-featured-content">
 			<div class="meta">
 				<span class="blog-tag">Release</span>
-				<span class="blog-date">November 19, 2026</span>
+				<span class="blog-date">November 28, 2026</span>
 			</div>
-			<h2>SequoiaUI 0.1.6</h2>
+			<h2>SequoiaUI 0.1.7</h2>
 			<p>
-				Continuous export: animated GIF and Motion JPEG AVI next to PNG, CPU shaders in headless
-				renders, and the glassmorphism demo. Also introduces BlockEditor, motion and springs in
-				.seq, typed include_seq! bindings, frame metrics and paint-ordered GPU surfaces. Requires
-				Rust 1.88 or newer.
+				Depth attachments for cached Ash surfaces, live UI scaling, self-only hit testing,
+				styled documents in TextArea, global constants and top-level styles in .seq, and a
+				drag-and-drop task board example. Requires Rust 1.88 or newer.
 			</p>
 			<a
 				href="/"
 				class="blog-read-more"
 				onclick={(e) => {
 					e.preventDefault();
-					nav.page = 'release-0.1.6';
+					nav.page = 'release-0.1.7';
 				}}>Read the release notes →</a
 			>
 		</div>
@@ -108,18 +107,21 @@
 		<div class="blog-featured-content">
 			<div class="meta">
 				<span class="blog-tag">Release</span>
-				<span class="blog-date">November 11, 2026</span>
+				<span class="blog-date">November 19, 2026</span>
 			</div>
-			<h2>SequoiaUI 0.1.5</h2>
+			<h2>SequoiaUI 0.1.6</h2>
 			<p>
-				Layout and performance release: cached layout, faster flex distribution, view culling,
-				stabilized text intrinsic sizing and frame hooks. Requires Rust 1.88 or newer.
+				Continuous export: animated GIF and Motion JPEG AVI next to PNG, CPU shaders in headless
+				renders, and the glassmorphism demo. Also introduces BlockEditor, motion and springs in
+				.seq, typed include_seq! bindings, frame metrics and paint-ordered GPU surfaces.
 			</p>
 			<a
-				href="https://github.com/Nurt-studio/Sequoia-UI/releases/tag/0.1.5"
+				href="/"
 				class="blog-read-more"
-				target="_blank"
-				rel="noreferrer">Read the release notes →</a
+				onclick={(e) => {
+					e.preventDefault();
+					nav.page = 'release-0.1.6';
+				}}>Read the release notes →</a
 			>
 		</div>
 	</div>

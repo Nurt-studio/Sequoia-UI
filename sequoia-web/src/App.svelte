@@ -5,6 +5,7 @@
 	import DocsPage from './lib/pages/DocsPage.svelte';
 	import BlogPage from './lib/pages/BlogPage.svelte';
 	import Release016Page from './lib/pages/Release016Page.svelte';
+	import Release017Page from './lib/pages/Release017Page.svelte';
 
 	$effect(() => {
 		void nav.page;
@@ -20,4 +21,6 @@
 	<BlogPage />
 {:else if nav.page === 'release-0.1.6'}
 	<Release016Page />
+{:else if nav.page === 'release-0.1.7'}
+	<Release017Page />
 {/if}

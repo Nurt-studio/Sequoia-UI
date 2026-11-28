@@ -1,7 +1,7 @@
 <script>
 	import { nav } from '../navigation.svelte.js';
 
-	let { version = '0.1.6' } = $props();
+	let { version = '0.1.7' } = $props();
 
 	/** @param {string} page */
 	function goto(page) {
@@ -33,7 +33,7 @@
 		>
 		<a
 			href="/"
-			class:active={nav.page === 'blog' || nav.page === 'release-0.1.6'}
+			class:active={nav.page === 'blog' || nav.page === 'release-0.1.6' || nav.page === 'release-0.1.7'}
 			onclick={(e) => {
 				e.preventDefault();
 				goto('blog');
