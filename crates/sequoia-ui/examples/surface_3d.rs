@@ -413,6 +413,7 @@ impl AshScene3D {
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachment);
         let dynamic = vk::PipelineDynamicStateCreateInfo::default()
             .dynamic_states(&[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]);
+        let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
         let info = vk::GraphicsPipelineCreateInfo::default()
             .stages(&stages)
             .vertex_input_state(&vertex_input)
@@ -422,6 +423,7 @@ impl AshScene3D {
             .multisample_state(&multisample)
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
+            .depth_stencil_state(&depth_stencil)
             .layout(frame.pipeline_layout)
             .render_pass(frame.render_pass)
             .subpass(0);

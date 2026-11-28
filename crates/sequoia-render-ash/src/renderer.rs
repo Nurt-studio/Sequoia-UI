@@ -106,6 +106,7 @@ struct SurfaceJob {
     rect: Rect,
     deco: Range<u32>,
     blit: Option<(u32, u64)>,
+    needs_redraw: bool,
 }
 
 fn target_damage_scissor(damage: Rect, scale: f32, size: (u32, u32)) -> Option<vk::Rect2D> {
@@ -157,6 +158,7 @@ impl Pipelines {
 struct TargetFormatState {
     clear_pass: vk::RenderPass,
     load_pass: vk::RenderPass,
+    depth_clear_pass: vk::RenderPass,
     pipelines: Pipelines,
 }
 
@@ -165,6 +167,7 @@ impl TargetFormatState {
         self.pipelines.destroy(device);
         device.destroy_render_pass(self.clear_pass, None);
         device.destroy_render_pass(self.load_pass, None);
+        device.destroy_render_pass(self.depth_clear_pass, None);
     }
 }
 
@@ -172,6 +175,9 @@ struct RenderTargetTexture {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    depth_image: Option<vk::Image>,
+    depth_memory: Option<vk::DeviceMemory>,
+    depth_view: Option<vk::ImageView>,
     framebuffer: vk::Framebuffer,
     set: vk::DescriptorSet,
     format: vk::Format,
@@ -1206,12 +1212,14 @@ impl AshRenderer {
             None,
         )?;
         let requirements = self.device.get_image_memory_requirements(image);
-        let memory_type = find_memory_type(
+        let Some(memory_type) = find_memory_type(
             &self.memory_properties,
             requirements.memory_type_bits,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )
-        .ok_or(AshError::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY))?;
+        ) else {
+            self.device.destroy_image(image, None);
+            return Err(AshError::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+        };
         let memory = match self.device.allocate_memory(
             &vk::MemoryAllocateInfo::default()
                 .allocation_size(requirements.size)
@@ -1318,6 +1326,9 @@ impl AshRenderer {
                 image,
                 memory,
                 view,
+                depth_image: None,
+                depth_memory: None,
+                depth_view: None,
                 framebuffer,
                 set,
                 format,
@@ -1333,10 +1344,18 @@ impl AshRenderer {
         if self.target_formats.contains_key(&format) {
             return Ok(());
         }
-        let clear_pass = self.create_target_render_pass(format, false)?;
-        let load_pass = match self.create_target_render_pass(format, true) {
+        let clear_pass = self.create_target_render_pass(format, false, false)?;
+        let load_pass = match self.create_target_render_pass(format, true, false) {
             Ok(render_pass) => render_pass,
             Err(error) => {
+                self.device.destroy_render_pass(clear_pass, None);
+                return Err(error);
+            }
+        };
+        let depth_clear_pass = match self.create_target_render_pass(format, false, true) {
+            Ok(render_pass) => render_pass,
+            Err(error) => {
+                self.device.destroy_render_pass(load_pass, None);
                 self.device.destroy_render_pass(clear_pass, None);
                 return Err(error);
             }
@@ -1344,6 +1363,7 @@ impl AshRenderer {
         let pipelines = match self.create_pipelines(clear_pass, format) {
             Ok(pipelines) => pipelines,
             Err(error) => {
+                self.device.destroy_render_pass(depth_clear_pass, None);
                 self.device.destroy_render_pass(load_pass, None);
                 self.device.destroy_render_pass(clear_pass, None);
                 return Err(error);
@@ -1354,6 +1374,7 @@ impl AshRenderer {
             TargetFormatState {
                 clear_pass,
                 load_pass,
+                depth_clear_pass,
                 pipelines,
             },
         );
@@ -1364,30 +1385,53 @@ impl AshRenderer {
         &self,
         format: vk::Format,
         load: bool,
+        depth: bool,
     ) -> Result<vk::RenderPass, AshError> {
-        let attachments = [vk::AttachmentDescription::default()
-            .format(format)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .load_op(if load {
-                vk::AttachmentLoadOp::LOAD
-            } else {
-                vk::AttachmentLoadOp::CLEAR
-            })
-            .store_op(vk::AttachmentStoreOp::STORE)
-            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(if load {
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
-            } else {
-                vk::ImageLayout::UNDEFINED
-            })
-            .final_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let mut attachments = vec![
+            vk::AttachmentDescription::default()
+                .format(format)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .load_op(if load {
+                    vk::AttachmentLoadOp::LOAD
+                } else {
+                    vk::AttachmentLoadOp::CLEAR
+                })
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .initial_layout(if load {
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
+                } else {
+                    vk::ImageLayout::UNDEFINED
+                })
+                .final_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
+        ];
+        if depth {
+            attachments.push(
+                vk::AttachmentDescription::default()
+                    .format(vk::Format::D32_SFLOAT)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+                    .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .initial_layout(vk::ImageLayout::UNDEFINED)
+                    .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+            );
+        }
         let color_attachments = [vk::AttachmentReference::default()
             .attachment(0)
             .layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
-        let subpasses = [vk::SubpassDescription::default()
+        let depth_attachment = vk::AttachmentReference::default()
+            .attachment(1)
+            .layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        let mut subpass = vk::SubpassDescription::default()
             .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
-            .color_attachments(&color_attachments)];
+            .color_attachments(&color_attachments);
+        if depth {
+            subpass = subpass.depth_stencil_attachment(&depth_attachment);
+        }
+        let subpasses = [subpass];
         let dependencies = [
             vk::SubpassDependency::default()
                 .src_subpass(vk::SUBPASS_EXTERNAL)
@@ -1435,6 +1479,15 @@ impl AshRenderer {
             .device
             .free_descriptor_sets(self.descriptor_pool, &[target.set]);
         self.device.destroy_framebuffer(target.framebuffer, None);
+        if let Some(view) = target.depth_view {
+            self.device.destroy_image_view(view, None);
+        }
+        if let Some(image) = target.depth_image {
+            self.device.destroy_image(image, None);
+        }
+        if let Some(memory) = target.depth_memory {
+            self.device.free_memory(memory, None);
+        }
         self.device.destroy_image_view(target.view, None);
         self.device.destroy_image(target.image, None);
         self.device.free_memory(target.memory, None);
@@ -1543,6 +1596,7 @@ impl AshRenderer {
                 rect: draw.rect,
                 deco: 0..0,
                 blit: None,
+                needs_redraw: false,
             });
         }
         Ok(())
@@ -1607,7 +1661,11 @@ impl AshRenderer {
                 )
             };
             let deco = self.append_surface_decoration(rect, &frame, scale);
+            let mut texture_reused = true;
             let blit = if cached {
+                texture_reused = self.surface_textures.get(&key).is_some_and(|texture| {
+                    texture.size == (content.width, content.height) && texture.format == format
+                });
                 let texture = unsafe {
                     self.ensure_surface_texture(key, (content.width, content.height), format)?
                 };
@@ -1639,8 +1697,80 @@ impl AshRenderer {
             let job = &mut self.surface_jobs[index];
             job.deco = deco;
             job.blit = blit;
+            job.needs_redraw = !texture_reused;
         }
         Ok(())
+    }
+
+    unsafe fn create_depth_surface(
+        &self,
+        size: (u32, u32),
+    ) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView), AshError> {
+        let image = self.device.create_image(
+            &vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk::Format::D32_SFLOAT)
+                .extent(vk::Extent3D {
+                    width: size.0,
+                    height: size.1,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED),
+            None,
+        )?;
+        let requirements = self.device.get_image_memory_requirements(image);
+        let Some(memory_type) = find_memory_type(
+            &self.memory_properties,
+            requirements.memory_type_bits,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        ) else {
+            self.device.destroy_image(image, None);
+            return Err(AshError::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+        };
+        let memory = match self.device.allocate_memory(
+            &vk::MemoryAllocateInfo::default()
+                .allocation_size(requirements.size)
+                .memory_type_index(memory_type),
+            None,
+        ) {
+            Ok(memory) => memory,
+            Err(error) => {
+                self.device.destroy_image(image, None);
+                return Err(AshError::Vulkan(error));
+            }
+        };
+        if let Err(error) = self.device.bind_image_memory(image, memory, 0) {
+            self.device.destroy_image(image, None);
+            self.device.free_memory(memory, None);
+            return Err(AshError::Vulkan(error));
+        }
+        let view = match self.device.create_image_view(
+            &vk::ImageViewCreateInfo::default()
+                .image(image)
+                .view_type(vk::ImageViewType::TYPE_2D)
+                .format(vk::Format::D32_SFLOAT)
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                        .level_count(1)
+                        .layer_count(1),
+                ),
+            None,
+        ) {
+            Ok(view) => view,
+            Err(error) => {
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+                return Err(AshError::Vulkan(error));
+            }
+        };
+        Ok((image, memory, view))
     }
 
     unsafe fn ensure_surface_texture(
@@ -1659,7 +1789,7 @@ impl AshRenderer {
             self.destroy_render_target(old);
         }
         self.ensure_target_format(format)?;
-        let render_pass = self.target_formats[&format].clear_pass;
+        let render_pass = self.target_formats[&format].depth_clear_pass;
 
         let extent = vk::Extent3D {
             width: size.0,
@@ -1689,12 +1819,18 @@ impl AshRenderer {
             self.device.destroy_image(image, None);
             return Err(AshError::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
         };
-        let memory = self.device.allocate_memory(
+        let memory = match self.device.allocate_memory(
             &vk::MemoryAllocateInfo::default()
                 .allocation_size(requirements.size)
                 .memory_type_index(memory_type),
             None,
-        )?;
+        ) {
+            Ok(memory) => memory,
+            Err(error) => {
+                self.device.destroy_image(image, None);
+                return Err(AshError::Vulkan(error));
+            }
+        };
         if let Err(error) = self.device.bind_image_memory(image, memory, 0) {
             self.device.destroy_image(image, None);
             self.device.free_memory(memory, None);
@@ -1720,6 +1856,15 @@ impl AshRenderer {
                 return Err(AshError::Vulkan(error));
             }
         };
+        let (depth_image, depth_memory, depth_view) = match self.create_depth_surface(size) {
+            Ok(resources) => resources,
+            Err(error) => {
+                self.device.destroy_image_view(view, None);
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+                return Err(error);
+            }
+        };
         let sets = match self.device.allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(self.descriptor_pool)
@@ -1727,6 +1872,9 @@ impl AshRenderer {
         ) {
             Ok(sets) => sets,
             Err(error) => {
+                self.device.destroy_image_view(depth_view, None);
+                self.device.destroy_image(depth_image, None);
+                self.device.free_memory(depth_memory, None);
                 self.device.destroy_image_view(view, None);
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);
@@ -1756,7 +1904,7 @@ impl AshRenderer {
         let framebuffer = match self.device.create_framebuffer(
             &vk::FramebufferCreateInfo::default()
                 .render_pass(render_pass)
-                .attachments(std::slice::from_ref(&view))
+                .attachments(&[view, depth_view])
                 .width(size.0)
                 .height(size.1)
                 .layers(1),
@@ -1767,6 +1915,9 @@ impl AshRenderer {
                 let _ = self
                     .device
                     .free_descriptor_sets(self.descriptor_pool, &[set]);
+                self.device.destroy_image_view(depth_view, None);
+                self.device.destroy_image(depth_image, None);
+                self.device.free_memory(depth_memory, None);
                 self.device.destroy_image_view(view, None);
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);
@@ -1779,6 +1930,9 @@ impl AshRenderer {
                 image,
                 memory,
                 view,
+                depth_image: Some(depth_image),
+                depth_memory: Some(depth_memory),
+                depth_view: Some(depth_view),
                 framebuffer,
                 set,
                 format,
@@ -2144,6 +2298,35 @@ impl AshRenderer {
             self.bind_engine_state(command_buffer, extent, scissor, screen_slot);
             return;
         }
+        // A surface renderer may leave part of its region untouched (a 3D
+        // scene, for example). Clear the region to the surface's own background
+        // before it draws: clearing to transparent black here would leave black
+        // strips whenever a resize changes the region the renderer covers.
+        let full = vk::Rect2D::default()
+            .offset(vk::Offset2D {
+                x: job.content.x as i32,
+                y: job.content.y as i32,
+            })
+            .extent(vk::Extent2D {
+                width: job.content.width,
+                height: job.content.height,
+            });
+        let background = job.binding.frame.background.unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        device.cmd_set_scissor(command_buffer, 0, &[full]);
+        let clear = [vk::ClearAttachment::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .color_attachment(0)
+            .clear_value(vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: background,
+                },
+            })];
+        let rects = [vk::ClearRect::default()
+            .rect(full)
+            .base_array_layer(0)
+            .layer_count(1)];
+        device.cmd_clear_attachments(command_buffer, &clear, &rects);
+        device.cmd_set_scissor(command_buffer, 0, &[scissor]);
         let mut frame = AshFrame {
             device,
             queue: &self.queue,
@@ -2152,11 +2335,15 @@ impl AshRenderer {
             pipeline_layout: self.pipeline_layout,
             screen_set: self.screen_set,
             target,
+            depth: None,
             format,
             size: (extent.width, extent.height),
             scale: job.scale,
             region: job.content,
             adapter: self.adapter.clone(),
+            instance: self.surface.instance(),
+            physical_device: self.physical_device,
+            memory_properties: &self.memory_properties,
             index: self.frame_index,
             delta: job.delta,
             redraw: &self.redraw,
@@ -2194,16 +2381,23 @@ impl AshRenderer {
                 },
             }
         };
+        let surface_depth_clear = vk::ClearValue {
+            depth_stencil: vk::ClearDepthStencilValue {
+                depth: 1.0,
+                stencil: 0,
+            },
+        };
 
         for job in &jobs {
-            if !job.cached || !(job.binding.check_dirty)() {
+            if !job.cached || !(job.needs_redraw || (job.binding.check_dirty)()) {
                 continue;
             }
             let Some(surface) = self.surface_textures.get(&job.binding.key) else {
                 continue;
             };
-            let (view, framebuffer) = (surface.view, surface.framebuffer);
-            let render_pass = self.target_formats[&job.format].clear_pass;
+            let (view, framebuffer, depth_view) =
+                (surface.view, surface.framebuffer, surface.depth_view);
+            let render_pass = self.target_formats[&job.format].depth_clear_pass;
             let extent = vk::Extent2D {
                 width: job.content.width,
                 height: job.content.height,
@@ -2215,7 +2409,7 @@ impl AshRenderer {
                     .render_pass(render_pass)
                     .framebuffer(framebuffer)
                     .render_area(area)
-                    .clear_values(std::slice::from_ref(&surface_clear)),
+                    .clear_values(&[surface_clear, surface_depth_clear]),
                 vk::SubpassContents::INLINE,
             );
             device.cmd_set_viewport(
@@ -2243,6 +2437,7 @@ impl AshRenderer {
                 pipeline_layout: self.pipeline_layout,
                 screen_set: self.screen_set,
                 target: view,
+                depth: depth_view,
                 format: job.format,
                 size: (extent.width, extent.height),
                 scale: job.scale,
@@ -2253,6 +2448,9 @@ impl AshRenderer {
                     height: extent.height,
                 },
                 adapter: self.adapter.clone(),
+                instance: self.surface.instance(),
+                physical_device: self.physical_device,
+                memory_properties: &self.memory_properties,
                 index: self.frame_index,
                 delta: job.delta,
                 redraw: &self.redraw,
@@ -2380,24 +2578,32 @@ impl AshRenderer {
             None,
         )?;
         let requirements = self.device.get_image_memory_requirements(image);
-        let memory_type = find_memory_type(
+        let Some(memory_type) = find_memory_type(
             &self.memory_properties,
             requirements.memory_type_bits,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )
-        .ok_or(AshError::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY))?;
-        let memory = self.device.allocate_memory(
+        ) else {
+            self.device.destroy_image(image, None);
+            return Err(AshError::Vulkan(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+        };
+        let memory = match self.device.allocate_memory(
             &vk::MemoryAllocateInfo::default()
                 .allocation_size(requirements.size)
                 .memory_type_index(memory_type),
             None,
-        )?;
+        ) {
+            Ok(memory) => memory,
+            Err(error) => {
+                self.device.destroy_image(image, None);
+                return Err(AshError::Vulkan(error));
+            }
+        };
         if let Err(error) = self.device.bind_image_memory(image, memory, 0) {
             self.device.destroy_image(image, None);
             self.device.free_memory(memory, None);
             return Err(AshError::Vulkan(error));
         }
-        let view = self.device.create_image_view(
+        let view = match self.device.create_image_view(
             &vk::ImageViewCreateInfo::default()
                 .image(image)
                 .view_type(vk::ImageViewType::TYPE_2D)
@@ -2412,7 +2618,14 @@ impl AshRenderer {
                         .layer_count(1),
                 ),
             None,
-        )?;
+        ) {
+            Ok(view) => view,
+            Err(error) => {
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+                return Err(AshError::Vulkan(error));
+            }
+        };
         let sets = match self.device.allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(self.descriptor_pool)
@@ -2428,8 +2641,8 @@ impl AshRenderer {
         };
         let set = sets[0];
         let image_info = [vk::DescriptorImageInfo::default()
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .image_view(view)];
+            .image_view(view)
+            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let sampler_info = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
         let writes = [
             vk::WriteDescriptorSet::default()
