@@ -1852,6 +1852,16 @@ impl Runtime {
         (binding.on_key)(event);
     }
 
+    fn forward_surface_key_up(&self, el: ElementId, event: &KeyEvent) {
+        let Some(v) = self.view_rc(el) else { return };
+        let Some(mut binding) = v.surface_input_erased() else {
+            return;
+        };
+        if let Some(handler) = binding.on_key_up.as_mut() {
+            handler(event);
+        }
+    }
+
     pub fn pointer_down(
         &self,
         pos: Point,
@@ -2196,6 +2206,29 @@ impl Runtime {
         self.dispatch_chain(f, &ev, Point::ZERO, text);
         if let Event::Key(ke) = &ev {
             self.forward_surface_key(f, ke);
+        }
+        self.request_redraw();
+    }
+
+    /// Delivers a key release to the focused element.
+    ///
+    /// Unlike [`Self::key`] this skips TAB focus navigation, accelerator
+    /// handling and undo/overlay shortcuts: a release only tells hold-to-act
+    /// controls that the key is no longer down. GPU surfaces receive it through
+    /// [`SurfaceInputBinding::on_key_up`] when they registered one.
+    pub fn key_up(&self, key: Key, mods: Modifiers, text: &mut TextSystem) {
+        let st = self.inner.interact.get();
+        let Some(f) = st.focus else { return };
+        if !self.is_alive(f) {
+            return;
+        }
+        let ev = Event::KeyUp(KeyEvent {
+            key,
+            modifiers: mods,
+        });
+        self.dispatch_chain(f, &ev, Point::ZERO, text);
+        if let Event::KeyUp(ke) = &ev {
+            self.forward_surface_key_up(f, ke);
         }
         self.request_redraw();
     }

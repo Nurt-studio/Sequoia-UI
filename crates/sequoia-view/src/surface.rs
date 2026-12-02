@@ -23,4 +23,8 @@ pub struct SurfaceInputBinding {
     pub on_pointer: Box<dyn FnMut(&PointerEvent, Rect)>,
 
     pub on_key: Box<dyn FnMut(&KeyEvent)>,
+
+    /// Receives the release for keys the surface saw pressed. `None` when the
+    /// surface does not track hold-to-act input.
+    pub on_key_up: Option<Box<dyn FnMut(&KeyEvent)>>,
 }

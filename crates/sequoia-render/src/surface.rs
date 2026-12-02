@@ -192,6 +192,7 @@ pub struct WgpuSurface<R> {
     pub(crate) format: Option<wgpu::TextureFormat>,
     pub(crate) on_pointer: Option<Rc<dyn Fn(&PointerEvent, Rect)>>,
     pub(crate) on_key: Option<Rc<dyn Fn(&KeyEvent)>>,
+    pub(crate) on_key_up: Option<Rc<dyn Fn(&KeyEvent)>>,
     pub(crate) click_through: bool,
     pub(crate) focusable_flag: bool,
 }
@@ -211,6 +212,7 @@ impl<R> Clone for WgpuSurface<R> {
             format: self.format,
             on_pointer: self.on_pointer.clone(),
             on_key: self.on_key.clone(),
+            on_key_up: self.on_key_up.clone(),
             click_through: self.click_through,
             focusable_flag: self.focusable_flag,
         }
@@ -237,6 +239,7 @@ impl<R: WgpuRenderer + 'static> WgpuSurface<R> {
             format: None,
             on_pointer: None,
             on_key: None,
+            on_key_up: None,
             click_through: false,
             focusable_flag: false,
         }
@@ -383,6 +386,12 @@ impl<R: WgpuRenderer + 'static> WgpuSurface<R> {
         self
     }
 
+    /// Receives key releases for keys delivered to [`Self::on_key`].
+    pub fn on_key_up(mut self, f: impl Fn(&KeyEvent) + 'static) -> Self {
+        self.on_key_up = Some(Rc::new(f));
+        self
+    }
+
     pub fn click_through(mut self, click_through: bool) -> Self {
         self.click_through = click_through;
         self
@@ -420,11 +429,12 @@ impl<R: WgpuRenderer + 'static> View for WgpuSurface<R> {
     }
 
     fn surface_input(&self) -> Option<SurfaceInputBinding> {
-        if self.on_pointer.is_none() && self.on_key.is_none() {
+        if self.on_pointer.is_none() && self.on_key.is_none() && self.on_key_up.is_none() {
             return None;
         }
         let pointer = self.on_pointer.clone();
         let key = self.on_key.clone();
+        let key_up = self.on_key_up.clone();
         Some(SurfaceInputBinding {
             on_pointer: Box::new(move |ev, area| {
                 if let Some(f) = &pointer {
@@ -436,6 +446,8 @@ impl<R: WgpuRenderer + 'static> View for WgpuSurface<R> {
                     f(ev);
                 }
             }),
+            on_key_up: key_up
+                .map(|f| Box::new(move |ev: &KeyEvent| f(ev)) as Box<dyn FnMut(&KeyEvent)>),
         })
     }
 

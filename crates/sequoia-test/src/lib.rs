@@ -386,6 +386,16 @@ impl Harness {
         self.rt.key(key, mods, &mut text);
     }
 
+    pub fn key_up(&self, key: Key) {
+        let mut text = sequoia_text::TextSystem::new();
+        self.rt.key_up(key, Modifiers::NONE, &mut text);
+    }
+
+    pub fn key_up_with_modifiers(&self, key: Key, mods: Modifiers) {
+        let mut text = sequoia_text::TextSystem::new();
+        self.rt.key_up(key, mods, &mut text);
+    }
+
     pub fn wheel(&self, x: f32, y: f32, dy: f32) {
         self.wheel_xy(x, y, 0.0, dy);
     }

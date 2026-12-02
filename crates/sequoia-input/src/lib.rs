@@ -79,17 +79,64 @@ impl Key {
 
     pub const F12: Self = Self(31);
 
+    pub const NUMPAD_0: Self = Self(32);
+
+    pub const NUMPAD_1: Self = Self(33);
+
+    pub const NUMPAD_2: Self = Self(34);
+
+    pub const NUMPAD_3: Self = Self(35);
+
+    pub const NUMPAD_4: Self = Self(36);
+
+    pub const NUMPAD_5: Self = Self(37);
+
+    pub const NUMPAD_6: Self = Self(38);
+
+    pub const NUMPAD_7: Self = Self(39);
+
+    pub const NUMPAD_8: Self = Self(40);
+
+    pub const NUMPAD_9: Self = Self(41);
+
+    pub const NUMPAD_ENTER: Self = Self(42);
+
+    pub const NUMPAD_ADD: Self = Self(43);
+
+    pub const NUMPAD_SUBTRACT: Self = Self(44);
+
+    pub const NUMPAD_MULTIPLY: Self = Self(45);
+
+    pub const NUMPAD_DIVIDE: Self = Self(46);
+
+    pub const NUMPAD_DECIMAL: Self = Self(47);
+
     const CHAR_BASE: u32 = 0x1000;
 
     pub fn from_char(c: char) -> Self {
         Self(Self::CHAR_BASE + c as u32)
     }
 
+    /// The character this key types, when it types one.
+    ///
+    /// Numpad keys report the character engraved on them (digits for
+    /// `NUMPAD_0`–`NUMPAD_9`, `.`, `+`, `-`, `*` and `/`), so text widgets keep
+    /// accepting numpad input while games can still tell the numpad apart from
+    /// the main row.
     pub fn char(self) -> Option<char> {
         if self.0 >= Self::CHAR_BASE {
-            char::from_u32(self.0 - Self::CHAR_BASE)
-        } else {
-            None
+            return char::from_u32(self.0 - Self::CHAR_BASE);
+        }
+        if (Self::NUMPAD_0.0..=Self::NUMPAD_9.0).contains(&self.0) {
+            return char::from_digit(self.0 - Self::NUMPAD_0.0, 10);
+        }
+        match self {
+            Self::NUMPAD_DECIMAL => Some('.'),
+            Self::NUMPAD_ADD => Some('+'),
+            Self::NUMPAD_SUBTRACT => Some('-'),
+            Self::NUMPAD_MULTIPLY => Some('*'),
+            Self::NUMPAD_DIVIDE => Some('/'),
+            _ => None,
         }
     }
 
@@ -336,6 +383,15 @@ pub enum Event {
 
     Key(KeyEvent),
 
+    /// A key came back up.
+    ///
+    /// Releases are only delivered to views: they carry no text, never move
+    /// focus or fire accelerators, and exist so hold-to-act controls (games,
+    /// push-to-talk, canvas tools) can tell when a key is no longer held. The
+    /// platform also sends one for every key still down when a window loses
+    /// focus, because the matching OS key-up goes to another window.
+    KeyUp(KeyEvent),
+
     Ime(ImeEvent),
 
     FilesHovered {
@@ -418,6 +474,18 @@ mod tests {
         assert_eq!(k.char(), Some('a'));
         assert_ne!(k, Key::from_char('b'));
         assert_eq!(Key::TAB.char(), None);
+    }
+
+    #[test]
+    fn numpad_keys_type_their_symbol_but_stay_distinct() {
+        assert_eq!(Key::NUMPAD_0.char(), Some('0'));
+        assert_eq!(Key::NUMPAD_9.char(), Some('9'));
+        assert_eq!(Key::NUMPAD_ADD.char(), Some('+'));
+        assert_eq!(Key::NUMPAD_DECIMAL.char(), Some('.'));
+        assert_eq!(Key::NUMPAD_ENTER.char(), None);
+        assert_ne!(Key::NUMPAD_0, Key::from_char('0'));
+        assert!(Key::NUMPAD_5.allows_repeat());
+        assert!(!Key::NUMPAD_ENTER.allows_repeat());
     }
 
     #[test]

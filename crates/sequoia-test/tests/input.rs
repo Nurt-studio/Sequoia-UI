@@ -386,6 +386,67 @@ fn key_reaches_focused_element() {
 }
 
 #[test]
+fn key_release_reaches_the_focused_element() {
+    struct HoldBox {
+        held: Rc<Cell<bool>>,
+        releases: Rc<Cell<usize>>,
+    }
+
+    impl View for HoldBox {
+        fn body(&self) -> impl View + 'static {
+            Unit
+        }
+
+        fn is_leaf(&self) -> bool {
+            true
+        }
+
+        fn focusable(&self) -> bool {
+            true
+        }
+
+        fn layout_style(&self) -> LayoutStyle {
+            LayoutStyle {
+                width: Length::Px(40.0),
+                height: Length::Px(40.0),
+                ..LayoutStyle::default()
+            }
+        }
+
+        fn on_event(&self, event: &Event, ctx: &mut EventCtx) {
+            if ctx.phase != EventPhase::Target {
+                return;
+            }
+            match event {
+                Event::Key(_) => self.held.set(true),
+                Event::KeyUp(_) => {
+                    self.held.set(false);
+                    self.releases.set(self.releases.get() + 1);
+                }
+                _ => return,
+            }
+            ctx.handled();
+        }
+    }
+
+    let held = Rc::new(Cell::new(false));
+    let releases = Rc::new(Cell::new(0));
+    let h = Harness::new(HoldBox {
+        held: held.clone(),
+        releases: releases.clone(),
+    });
+    h.layout(400.0, 400.0);
+
+    h.key(Key::TAB);
+    h.key(Key::from_char('w'));
+    assert!(held.get(), "the press must reach the focused view");
+
+    h.key_up(Key::from_char('w'));
+    assert!(!held.get(), "the release must reach the focused view");
+    assert_eq!(releases.get(), 1);
+}
+
+#[test]
 fn focus_and_pressed_survive_reactive_change() {
     use sequoia_reactive::Signal;
 

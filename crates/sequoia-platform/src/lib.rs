@@ -57,7 +57,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{
     CursorGrabMode, Fullscreen, Icon, ResizeDirection as WinitResizeDirection, Window,
     WindowId as WinitWindowId, WindowLevel,
@@ -1392,6 +1392,11 @@ struct WindowState {
 
     gate: Rc<RefCell<PaintGate>>,
 
+    /// Keys whose press was delivered to the UI. Releases use it to send a
+    /// `KeyUp`, and a focus loss releases whatever is still down here because
+    /// the OS delivers those key-ups to another window.
+    keys_down: std::collections::HashSet<Key>,
+
     list: RenderList,
 
     bench: Option<Rc<RefCell<Bench>>>,
@@ -2219,6 +2224,7 @@ impl PlatformApp {
             fps_last_push: None,
             continuous_paced,
             gate,
+            keys_down: std::collections::HashSet::new(),
             list: RenderList::new(),
             bench: self.bench.clone(),
             hooks: self.hooks.clone(),
@@ -2530,7 +2536,14 @@ fn install_fonts(assets: &AssetRegistry, text: &mut TextSystem) {
     }
 }
 
-fn map_key(key: &WinitKey) -> Option<Key> {
+fn map_key(key: &WinitKey, physical: PhysicalKey) -> Option<Key> {
+    // Logical keys do not distinguish the numpad from the main digit row: both
+    // arrive as `Character("0")`. Only the physical code tells them apart.
+    if let PhysicalKey::Code(code) = physical
+        && let Some(numpad) = map_numpad_key(code)
+    {
+        return Some(numpad);
+    }
     match key {
         WinitKey::Named(NamedKey::Tab) => Some(Key::TAB),
         WinitKey::Named(NamedKey::Enter) => Some(Key::ENTER),
@@ -2561,6 +2574,69 @@ fn map_key(key: &WinitKey) -> Option<Key> {
         WinitKey::Named(NamedKey::F12) => Some(Key::F12),
         WinitKey::Character(s) => s.chars().next().map(Key::from_char),
         _ => None,
+    }
+}
+
+/// Maps a physical numpad code to its `Key`, independent of NumLock: with
+/// NumLock off the same keys act as arrows and should still read as numpad.
+fn map_numpad_key(code: KeyCode) -> Option<Key> {
+    match code {
+        KeyCode::Numpad0 => Some(Key::NUMPAD_0),
+        KeyCode::Numpad1 => Some(Key::NUMPAD_1),
+        KeyCode::Numpad2 => Some(Key::NUMPAD_2),
+        KeyCode::Numpad3 => Some(Key::NUMPAD_3),
+        KeyCode::Numpad4 => Some(Key::NUMPAD_4),
+        KeyCode::Numpad5 => Some(Key::NUMPAD_5),
+        KeyCode::Numpad6 => Some(Key::NUMPAD_6),
+        KeyCode::Numpad7 => Some(Key::NUMPAD_7),
+        KeyCode::Numpad8 => Some(Key::NUMPAD_8),
+        KeyCode::Numpad9 => Some(Key::NUMPAD_9),
+        KeyCode::NumpadEnter => Some(Key::NUMPAD_ENTER),
+        KeyCode::NumpadAdd => Some(Key::NUMPAD_ADD),
+        KeyCode::NumpadSubtract => Some(Key::NUMPAD_SUBTRACT),
+        KeyCode::NumpadMultiply => Some(Key::NUMPAD_MULTIPLY),
+        KeyCode::NumpadDivide => Some(Key::NUMPAD_DIVIDE),
+        KeyCode::NumpadDecimal => Some(Key::NUMPAD_DECIMAL),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod key_map_tests {
+    use super::{map_key, map_numpad_key};
+    use sequoia_input::Key;
+    use winit::keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey};
+
+    #[test]
+    fn numpad_is_told_apart_from_the_main_row() {
+        let zero = WinitKey::Character("0".into());
+        assert_eq!(map_numpad_key(KeyCode::Numpad0), Some(Key::NUMPAD_0));
+        assert_eq!(
+            map_key(&zero, PhysicalKey::Code(KeyCode::Numpad0)),
+            Some(Key::NUMPAD_0)
+        );
+        assert_eq!(
+            map_key(&zero, PhysicalKey::Code(KeyCode::Digit0)),
+            Some(Key::from_char('0'))
+        );
+    }
+
+    #[test]
+    fn function_keys_and_named_keys_still_map() {
+        assert_eq!(
+            map_key(
+                &WinitKey::Named(NamedKey::F12),
+                PhysicalKey::Code(KeyCode::F12)
+            ),
+            Some(Key::F12)
+        );
+        assert_eq!(
+            map_key(
+                &WinitKey::Named(NamedKey::Space),
+                PhysicalKey::Code(KeyCode::Space)
+            ),
+            Some(Key::SPACE)
+        );
     }
 }
 
@@ -2690,7 +2766,7 @@ impl ApplicationHandler<JobWake> for PlatformApp {
                 }
 
                 WindowEvent::KeyboardInput { event: kev, .. } => {
-                    let mapped = map_key(&kev.logical_key);
+                    let mapped = map_key(&kev.logical_key, kev.physical_key);
                     let commit = kev
                         .text
                         .as_deref()
@@ -2734,7 +2810,14 @@ impl ApplicationHandler<JobWake> for PlatformApp {
                             ws.request_redraw();
                         } else {
                             ws.rt.key(k, ws.mods, &mut ws.text);
+                            ws.keys_down.insert(k);
                         }
+                    } else if kev.state == ElementState::Released
+                        && let Some(k) = mapped
+                        && ws.keys_down.remove(&k)
+                    {
+                        ws.rt.key_up(k, ws.mods, &mut ws.text);
+                        ws.request_redraw();
                     }
                     sync_ime_cursor(&ws.window, ws.scale, &ws.rt);
                 }
@@ -2772,7 +2855,11 @@ impl ApplicationHandler<JobWake> for PlatformApp {
                 }
 
                 WindowEvent::Focused(false) => {
+                    for key in std::mem::take(&mut ws.keys_down) {
+                        ws.rt.key_up(key, ws.mods, &mut ws.text);
+                    }
                     ws.rt.pointer_cancel(&mut ws.text);
+                    ws.request_redraw();
                 }
 
                 WindowEvent::CursorLeft { .. } => {

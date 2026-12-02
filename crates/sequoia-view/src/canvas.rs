@@ -69,6 +69,7 @@ pub struct Canvas {
     on_pointer: Option<Rc<dyn Fn(Point, &PointerEvent, &mut EventCtx)>>,
     bindings: Vec<KeyBinding>,
     on_key: Option<Rc<dyn Fn(&KeyEvent) -> bool>>,
+    on_key_up: Option<Rc<dyn Fn(&KeyEvent) -> bool>>,
     on_ime: Option<Rc<dyn Fn(&ImeEvent) -> bool>>,
     text_input: Option<Rc<dyn Fn() -> bool>>,
     track: Option<Rc<dyn Fn()>>,
@@ -107,6 +108,7 @@ impl Canvas {
             on_pointer: None,
             bindings: Vec::new(),
             on_key: None,
+            on_key_up: None,
             on_ime: None,
             text_input: None,
             track: None,
@@ -378,6 +380,14 @@ impl Canvas {
 
     pub fn on_key(mut self, handler: impl Fn(&KeyEvent) -> bool + 'static) -> Self {
         self.on_key = Some(Rc::new(handler));
+        self
+    }
+
+    /// Forwards key releases to `handler`, which returns `true` when the event
+    /// was consumed. Use it together with [`Canvas::on_key`] to hold something
+    /// for exactly as long as the key is down.
+    pub fn on_key_up(mut self, handler: impl Fn(&KeyEvent) -> bool + 'static) -> Self {
+        self.on_key_up = Some(Rc::new(handler));
         self
     }
 
@@ -687,6 +697,13 @@ impl View for Canvas {
                     }
                 }
                 if let Some(handler) = &self.on_key
+                    && handler(key)
+                {
+                    ctx.handled();
+                }
+            }
+            Event::KeyUp(key) => {
+                if let Some(handler) = &self.on_key_up
                     && handler(key)
                 {
                     ctx.handled();
