@@ -114,6 +114,26 @@ receive them. Return `true` from `Canvas::on_key` to mark the event handled, or
 call `ctx.handled()` in a custom leaf. `KeyEvent` describes a key press; it
 does not contain committed text. Text widgets and `Event::Ime` handle text entry.
 
+`Event::KeyUp` carries the same `KeyEvent` when the key comes back up. Releases
+skip text entry, TAB focus navigation, accelerators and overlay shortcuts, so a
+view can hold something for as long as the key is down without re-running the
+press path:
+
+```rust
+# use sequoia_ui::prelude::*;
+fn track_hold(event: &Event, held: &mut bool) {
+    match event {
+        Event::Key(ke) if ke.key == Key::SPACE => *held = true,
+        Event::KeyUp(ke) if ke.key == Key::SPACE => *held = false,
+        _ => {}
+    }
+}
+```
+
+Platform hosts also send a `KeyUp` for every key still down when the window
+loses focus, because the operating system delivers those key-ups to whichever
+window gains focus.
+
 `ImeEvent` covers the platform input method: `Enabled` and `Disabled` bracket
 the session, `Preedit { value, cursor }` carries the not-yet-committed
 composition, and `Commit(text)` delivers the accepted text. The optional
