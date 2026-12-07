@@ -2327,15 +2327,21 @@ impl AshRenderer {
             .layer_count(1)];
         device.cmd_clear_attachments(command_buffer, &clear, &rects);
         device.cmd_set_scissor(command_buffer, 0, &[scissor]);
+        let render_pass_active = std::cell::Cell::new(true);
         let mut frame = AshFrame {
             device,
             queue: &self.queue,
             command_buffer,
+            command_pool: self.command_pool,
+            queue_family: self.queue_family,
             render_pass,
+            framebuffer: vk::Framebuffer::null(),
             pipeline_layout: self.pipeline_layout,
             screen_set: self.screen_set,
             target,
+            target_image: vk::Image::null(),
             depth: None,
+            depth_image: None,
             format,
             size: (extent.width, extent.height),
             scale: job.scale,
@@ -2347,6 +2353,7 @@ impl AshRenderer {
             index: self.frame_index,
             delta: job.delta,
             redraw: &self.redraw,
+            render_pass_active: &render_pass_active,
         };
         (job.binding.draw)(&mut frame);
         self.bind_engine_state(command_buffer, extent, scissor, screen_slot);
@@ -2429,15 +2436,21 @@ impl AshRenderer {
                 &[self.screen_set],
                 &[job.slot as u32 * self.screen_stride as u32],
             );
+            let render_pass_active = std::cell::Cell::new(true);
             let mut frame = AshFrame {
                 device,
                 queue: &self.queue,
                 command_buffer,
+                command_pool: self.command_pool,
+                queue_family: self.queue_family,
                 render_pass,
+                framebuffer,
                 pipeline_layout: self.pipeline_layout,
                 screen_set: self.screen_set,
                 target: view,
+                target_image: surface.image,
                 depth: depth_view,
+                depth_image: surface.depth_image,
                 format: job.format,
                 size: (extent.width, extent.height),
                 scale: job.scale,
@@ -2454,9 +2467,12 @@ impl AshRenderer {
                 index: self.frame_index,
                 delta: job.delta,
                 redraw: &self.redraw,
+                render_pass_active: &render_pass_active,
             };
             (job.binding.draw)(&mut frame);
-            device.cmd_end_render_pass(command_buffer);
+            if render_pass_active.get() {
+                device.cmd_end_render_pass(command_buffer);
+            }
             job.binding.mark_clean.borrow_mut()();
         }
 

@@ -274,11 +274,16 @@ pub struct AshFrame<'a> {
     pub device: &'a ash::Device,
     pub queue: &'a vk::Queue,
     pub command_buffer: vk::CommandBuffer,
+    pub command_pool: vk::CommandPool,
+    pub queue_family: u32,
     pub render_pass: vk::RenderPass,
+    pub framebuffer: vk::Framebuffer,
     pub pipeline_layout: vk::PipelineLayout,
     pub screen_set: vk::DescriptorSet,
     pub target: vk::ImageView,
+    pub target_image: vk::Image,
     pub depth: Option<vk::ImageView>,
+    pub depth_image: Option<vk::Image>,
     pub format: vk::Format,
     pub size: (u32, u32),
     pub scale: f32,
@@ -290,12 +295,60 @@ pub struct AshFrame<'a> {
     pub index: u64,
     pub delta: Duration,
     pub(crate) redraw: &'a Cell<bool>,
+    pub(crate) render_pass_active: &'a Cell<bool>,
 }
 
 impl AshFrame<'_> {
     /// Requests another frame from the host renderer.
     pub fn request_frame(&self) {
         self.redraw.set(true);
+    }
+
+    pub fn suspend_render_pass(&self) {
+        if self.render_pass_active.get() {
+            unsafe { self.device.cmd_end_render_pass(self.command_buffer) };
+            self.render_pass_active.set(false);
+        }
+    }
+
+    pub unsafe fn resume_render_pass_load(&self) {
+        if self.render_pass_active.get() {
+            return;
+        }
+        let extent = vk::Extent2D { width: self.size.0, height: self.size.1 };
+        let clear = [vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 0.0] } }, vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } }];
+        let info = vk::RenderPassBeginInfo::default()
+            .render_pass(self.render_pass)
+            .framebuffer(self.framebuffer)
+            .render_area(vk::Rect2D::default().extent(extent))
+            .clear_values(&clear);
+        unsafe { self.device.cmd_begin_render_pass(self.command_buffer, &info, vk::SubpassContents::INLINE) };
+        self.render_pass_active.set(true);
+    }
+
+    pub unsafe fn submit_one_time(
+        &self,
+        record: impl FnOnce(vk::CommandBuffer),
+    ) -> Result<(), vk::Result> {
+        let alloc = vk::CommandBufferAllocateInfo::default()
+            .command_pool(self.command_pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        let command_buffer = unsafe { self.device.allocate_command_buffers(&alloc)? }[0];
+        let begin = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        unsafe { self.device.begin_command_buffer(command_buffer, &begin)? };
+        record(command_buffer);
+        unsafe { self.device.end_command_buffer(command_buffer)? };
+        let buffers = [command_buffer];
+        let submit = vk::SubmitInfo::default().command_buffers(&buffers);
+        unsafe {
+            self.device
+                .queue_submit(*self.queue, &[submit], vk::Fence::null())?;
+            self.device.queue_wait_idle(*self.queue)?;
+            self.device.free_command_buffers(self.command_pool, &buffers);
+        }
+        Ok(())
     }
 }
 
