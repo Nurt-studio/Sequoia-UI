@@ -937,6 +937,16 @@ impl App {
         self
     }
 
+    /// Sets a full-color window icon from raw RGBA pixels.
+    ///
+    /// Unlike [`App::window_icon`], which rasterizes a monochrome SVG mask and
+    /// tints it with a single color, this keeps the original colors, for
+    /// example a decoded PNG logo. Takes precedence over `window_icon`.
+    pub fn window_icon_rgba(mut self, rgba: Vec<u8>, width: u32, height: u32) -> Self {
+        self.primary_mut().settings.icon_rgba = Some((rgba, width, height));
+        self
+    }
+
     pub fn window_icon_tint(mut self, tint: Color) -> Self {
         self.primary_mut().settings.icon_tint = Some(tint);
         self
@@ -1166,6 +1176,18 @@ fn window_icon(assets: &AssetRegistry, name: &str, tint: Color) -> Option<Icon> 
     }
     let rgba = tint_rgba(&sprite.alpha, tint);
     Icon::from_rgba(rgba, sprite.width, sprite.height).ok()
+}
+
+fn window_icon_from_rgba(rgba: Vec<u8>, width: u32, height: u32) -> Option<Icon> {
+    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+        log::warn!(
+            "sequoia-platform: window icon RGBA is {width}x{height} with {} bytes, expected {}",
+            rgba.len(),
+            (width as usize) * (height as usize) * 4
+        );
+        return None;
+    }
+    Icon::from_rgba(rgba, width, height).ok()
 }
 
 fn grab_cursor(window: &Window) -> Result<(), winit::error::ExternalError> {
@@ -1971,7 +1993,12 @@ impl PlatformApp {
         if s.fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
-        if let Some(name) = &s.icon {
+        if let Some((rgba, width, height)) = &s.icon_rgba {
+            match window_icon_from_rgba(rgba.clone(), *width, *height) {
+                Some(icon) => attrs = attrs.with_window_icon(Some(icon)),
+                None => log::warn!("sequoia-platform: invalid RGBA window icon, using fallback"),
+            }
+        } else if let Some(name) = &s.icon {
             let tint = s.icon_tint.unwrap_or(self.theme.accent);
             match window_icon(&self.assets, name, tint) {
                 Some(icon) => attrs = attrs.with_window_icon(Some(icon)),
@@ -3594,6 +3621,30 @@ mod tests {
         let assets = AssetRegistry::with_builtin_icons();
         assert!(window_icon(&assets, "star", Color::WHITE).is_some());
         assert!(window_icon(&assets, "no-such-icon", Color::WHITE).is_none());
+    }
+
+    #[test]
+    fn rgba_window_icon_validates_dimensions() {
+        let rgba = vec![255u8; 16 * 16 * 4];
+        assert!(window_icon_from_rgba(rgba.clone(), 16, 16).is_some());
+        assert!(
+            window_icon_from_rgba(rgba.clone(), 0, 16).is_none(),
+            "zero width is refused"
+        );
+        assert!(
+            window_icon_from_rgba(rgba, 16, 15).is_none(),
+            "byte count must match width * height * 4"
+        );
+    }
+
+    #[test]
+    fn rgba_window_icon_takes_precedence_over_svg_name() {
+        let app = App::new()
+            .window_icon("star")
+            .window_icon_rgba(vec![255u8; 4], 1, 1);
+        let settings = &app.windows[0].settings;
+        assert_eq!(settings.icon.as_deref(), Some("star"));
+        assert!(settings.icon_rgba.is_some());
     }
 
     #[test]

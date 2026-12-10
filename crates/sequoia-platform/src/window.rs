@@ -20,6 +20,7 @@ pub struct WindowSettings {
     pub(crate) visible: bool,
     pub(crate) icon: Option<String>,
     pub(crate) icon_tint: Option<sequoia_core::Color>,
+    pub(crate) icon_rgba: Option<(Vec<u8>, u32, u32)>,
     pub(crate) present_mode: PresentMode,
     pub(crate) power_preference: PowerPreference,
     pub(crate) surface_format: Option<sequoia_render::wgpu::TextureFormat>,
@@ -46,6 +47,7 @@ impl Default for WindowSettings {
             visible: true,
             icon: None,
             icon_tint: None,
+            icon_rgba: None,
             present_mode: PresentMode::Vsync,
             power_preference: PowerPreference::HighPerformance,
             surface_format: None,
@@ -183,6 +185,16 @@ impl WindowSpec {
 
     pub fn window_icon_tint(mut self, tint: sequoia_core::Color) -> Self {
         self.settings.icon_tint = Some(tint);
+        self
+    }
+
+    /// Sets a full-color window icon from raw RGBA pixels.
+    ///
+    /// Unlike [`WindowSpec::window_icon`], which rasterizes a monochrome SVG
+    /// mask and tints it with a single color, this keeps the original colors,
+    /// for example a decoded PNG logo. Takes precedence over `window_icon`.
+    pub fn window_icon_rgba(mut self, rgba: Vec<u8>, width: u32, height: u32) -> Self {
+        self.settings.icon_rgba = Some((rgba, width, height));
         self
     }
 

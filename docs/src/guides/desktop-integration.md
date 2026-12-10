@@ -29,9 +29,15 @@ assert_eq!(app.window_count(), 2);
 `WindowSpec` accepts `title`, `size`, `root`, `on_close_request`, `min_size`,
 `max_size`, `position`, `resizable`, `maximized`, `fullscreen`,
 `always_on_top`, `decorations`, `transparent`, `visible`, `window_icon`,
-`window_icon_tint`, `present_mode`, `power_preference`, `surface_format`,
-`fps_limit`, `show_fps`, `scale_factor`, `cursor_visible`, and `cursor_grab`.
-The corresponding `App` methods configure the primary window.
+`window_icon_tint`, `window_icon_rgba`, `present_mode`, `power_preference`,
+`surface_format`, `fps_limit`, `show_fps`, `scale_factor`, `cursor_visible`,
+and `cursor_grab`. The corresponding `App` methods configure the primary
+window.
+
+`window_icon` rasterizes a monochrome SVG mask from the icon registry and
+tints it with `window_icon_tint` (or the theme accent). `window_icon_rgba`
+takes raw RGBA pixels, width, and height instead, keeping the original colors
+of, for example, a decoded PNG logo; it takes precedence over `window_icon`.
 
 `present_mode`, `power_preference`, and `surface_format` are rendering
 settings. The defaults are `PresentMode::Vsync` and
