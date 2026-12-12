@@ -94,99 +94,74 @@ impl StyledBuffer {
     }
 
     fn shift_for_insert(&mut self, pos: usize, ins_len: usize, middle: Option<SpanAttr>) {
-        let host = self.spans.iter().position(|s| s.start < pos && pos < s.end);
-        if let Some(idx) = host {
-            let (hs, he, hattr) = {
+        // In-place updates: shifting/inserting in the existing Vec avoids
+        // cloning every span (and its attr) on each keystroke.
+        if let Some(idx) = self.spans.iter().position(|s| s.start < pos && pos < s.end) {
+            let (he, hattr) = {
                 let h = &self.spans[idx];
-                (h.start, h.end, h.attr.clone())
+                (h.end, h.attr.clone())
             };
-
-            let mut out = Vec::with_capacity(self.spans.len() + 1);
-            for s in self.spans.iter().take(idx) {
-                out.push(s.clone());
+            for s in &mut self.spans[idx + 1..] {
+                s.start += ins_len;
+                s.end += ins_len;
             }
-            out.push(StyledSpan::new(hs, pos, hattr.clone()));
-            if let Some(m) = middle {
-                if m == hattr {
-                    out.pop();
-                    out.push(StyledSpan::new(hs, he + ins_len, hattr));
-                } else {
-                    out.push(StyledSpan::new(pos, pos + ins_len, m));
-                    out.push(StyledSpan::new(pos + ins_len, he + ins_len, hattr));
+            match middle {
+                Some(m) if m == hattr => {
+                    self.spans[idx].end = he + ins_len;
                 }
-            } else {
-                out.push(StyledSpan::new(pos + ins_len, he + ins_len, hattr));
+                Some(m) => {
+                    self.spans[idx].end = pos;
+                    self.spans
+                        .insert(idx + 1, StyledSpan::new(pos + ins_len, he + ins_len, hattr));
+                    self.spans
+                        .insert(idx + 1, StyledSpan::new(pos, pos + ins_len, m));
+                }
+                None => {
+                    self.spans[idx].end = pos;
+                    self.spans
+                        .insert(idx + 1, StyledSpan::new(pos + ins_len, he + ins_len, hattr));
+                }
             }
-            for s in self.spans.iter().skip(idx + 1) {
-                out.push(StyledSpan::new(
-                    s.start + ins_len,
-                    s.end + ins_len,
-                    s.attr.clone(),
-                ));
-            }
-            self.spans = out;
             return;
         }
 
-        let mut out = Vec::with_capacity(self.spans.len() + 1);
-        for s in &self.spans {
+        for s in &mut self.spans {
             if s.start >= pos {
-                out.push(StyledSpan::new(
-                    s.start + ins_len,
-                    s.end + ins_len,
-                    s.attr.clone(),
-                ));
+                s.start += ins_len;
+                s.end += ins_len;
             } else {
                 debug_assert!(s.end <= pos);
-                out.push(s.clone());
             }
         }
         if let Some(m) = middle {
-            out.push(StyledSpan::new(pos, pos + ins_len, m));
-            out.sort_by_key(|s| (s.start, s.end));
+            let at = self.spans.partition_point(|s| s.start < pos);
+            self.spans
+                .insert(at, StyledSpan::new(pos, pos + ins_len, m));
         }
-        self.spans = out;
     }
 
     fn insert_inherit(&mut self, pos: usize, ins_len: usize) {
         if let Some(idx) = self.spans.iter().position(|s| s.start < pos && pos < s.end) {
-            let (hs, he, hattr) = {
-                let h = &self.spans[idx];
-                (h.start, h.end, h.attr.clone())
-            };
-            let mut out = Vec::with_capacity(self.spans.len());
-            for s in self.spans.iter().take(idx) {
-                out.push(s.clone());
+            self.spans[idx].end += ins_len;
+            for s in &mut self.spans[idx + 1..] {
+                s.start += ins_len;
+                s.end += ins_len;
             }
-            out.push(StyledSpan::new(hs, he + ins_len, hattr));
-            for s in self.spans.iter().skip(idx + 1) {
-                out.push(StyledSpan::new(
-                    s.start + ins_len,
-                    s.end + ins_len,
-                    s.attr.clone(),
-                ));
-            }
-            self.spans = out;
             return;
         }
 
         if let Some(idx) = self.spans.iter().position(|s| s.end == pos) {
-            let mut out = self.spans.clone();
-            out[idx].end += ins_len;
-
-            for s in &mut out {
-                if s.start >= pos {
+            self.spans[idx].end += ins_len;
+            for (i, s) in self.spans.iter_mut().enumerate() {
+                if i != idx && s.start >= pos {
                     s.start += ins_len;
                     s.end += ins_len;
                 }
             }
-            self.spans = out;
             return;
         }
         if let Some(idx) = self.spans.iter().position(|s| s.start == pos) {
-            let mut out = self.spans.clone();
-
-            for (i, s) in out.iter_mut().enumerate() {
+            for (i, s) in self.spans.iter_mut().enumerate() {
                 if i == idx {
                     s.end += ins_len;
                 } else if s.start >= pos {
@@ -194,7 +169,6 @@ impl StyledBuffer {
                     s.end += ins_len;
                 }
             }
-            self.spans = out;
             return;
         }
         self.shift_for_insert(pos, ins_len, None);

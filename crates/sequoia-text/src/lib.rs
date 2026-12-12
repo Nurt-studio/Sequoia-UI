@@ -1046,10 +1046,13 @@ impl TextSystem {
     }
 
     pub fn font_families(&self) -> Vec<String> {
+        // HashSet membership keeps enumeration O(faces) instead of the
+        // O(faces^2) linear `contains` scan over accumulated families.
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut out: Vec<String> = Vec::new();
         for face in self.font_system.db().faces() {
             for (name, _) in face.families.iter() {
-                if !out.contains(name) {
+                if seen.insert(name.as_str()) {
                     out.push(name.clone());
                 }
             }
