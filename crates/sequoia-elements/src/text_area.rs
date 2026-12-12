@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sequoia_buffer::{SpanAttr, StyledSpan};
-use sequoia_core::{Color, Edges, Length, Rect, Size, Vec2};
+use sequoia_core::{Color, Edges, Length, Point, Rect, Size, Vec2};
 use sequoia_input::{
     CursorIcon, Event, EventPhase, ImeEvent, Key, KeyEvent, Modifiers, PointerButton, PointerEvent,
 };
@@ -189,7 +189,172 @@ struct AreaState {
 
     alt_drag: Option<usize>,
 
+    /// Color swatches painted next to `#hex` colors in the last
+    /// paint: (screen rect, byte range in the text, parsed color).
+    swatches: Vec<(Rect, std::ops::Range<usize>, Color)>,
+
+    /// Open color picker for a `#hex` word, if any.
+    picker: Option<ColorPickerState>,
+
     engine: BufferEngine,
+}
+
+/// Open color-picker popup for one `#hex` word in the document.
+/// Rects are in window coordinates (same space as paint).
+#[derive(Clone)]
+struct ColorPickerState {
+    /// Byte range of the hex word being edited (includes `#`).
+    byte_range: std::ops::Range<usize>,
+    panel: Rect,
+    sv: Rect,
+    hue_rect: Rect,
+    hue_deg: f32,
+    sat: f32,
+    val: f32,
+}
+
+/// Finds `#RGB`/`#RRGGBB` color words in `text`:
+/// (byte range including `#`, parsed color).
+fn find_hex_colors(text: &str) -> Vec<(std::ops::Range<usize>, Color)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'#');
+        if bytes[i] == b'#' && prev_ok {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_hexdigit() {
+                j += 1;
+            }
+            let digits = &text[i + 1..j];
+            let after_ok = j >= bytes.len() || !bytes[j].is_ascii_alphanumeric();
+            let color = match digits.len() {
+                6 if after_ok => u32::from_str_radix(digits, 16).ok().map(Color::hex),
+                3 if after_ok => {
+                    let expanded: String = digits.chars().flat_map(|c| [c, c]).collect();
+                    u32::from_str_radix(&expanded, 16).ok().map(Color::hex)
+                }
+                _ => None,
+            };
+            if let Some(color) = color {
+                out.push((i..j, color));
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Opens (or retargets) the picker at `slot` for the swatch at
+/// `rect`, clamped inside the widget `bounds`.
+fn open_color_picker(
+    slot: &mut Option<ColorPickerState>,
+    rect: Rect,
+    range: std::ops::Range<usize>,
+    color: Color,
+    bounds: Rect,
+) {
+    let (hue_deg, sat, val) = rgb_to_hsv(color);
+    let panel_w = 232.0;
+    let panel_h = 204.0;
+    let x = rect.left().clamp(
+        bounds.left() + 4.0,
+        (bounds.right() - panel_w - 4.0).max(bounds.left() + 4.0),
+    );
+    let mut y = rect.bottom() + 6.0;
+    if y + panel_h > bounds.bottom() - 4.0 {
+        y = (rect.top() - panel_h - 6.0).max(bounds.top() + 4.0);
+    }
+    let panel = Rect::from_xywh(x, y, panel_w, panel_h);
+    *slot = Some(ColorPickerState {
+        byte_range: range,
+        panel,
+        sv: Rect::from_xywh(x + 12.0, y + 34.0, panel_w - 24.0, 124.0),
+        hue_rect: Rect::from_xywh(x + 12.0, y + 170.0, panel_w - 24.0, 14.0),
+        hue_deg,
+        sat,
+        val,
+    });
+}
+
+/// Size of a color swatch painted inline before a `#hex` word.
+const SWATCH_PX: f32 = 10.0;
+/// Gap between a swatch and the following `#hex` word.
+const SWATCH_GAP: f32 = 4.0;
+
+/// One `#hex` word within a single visual row, byte ranges relative
+/// to the row text, plus char columns.
+struct RowHex {
+    byte_start: usize,
+    byte_end: usize,
+    start_col: usize,
+    color: Color,
+}
+
+fn row_hexes(row_text: &str) -> Vec<RowHex> {
+    find_hex_colors(row_text)
+        .into_iter()
+        .map(|(range, color)| {
+            let start_col = row_text[..range.start].chars().count();
+            RowHex {
+                byte_start: range.start,
+                byte_end: range.end,
+                start_col,
+                color,
+            }
+        })
+        .collect()
+}
+
+/// Extra x consumed by swatches inserted before `col` on a row:
+/// every hex word starting at or before `col` has a swatch (plus
+/// gap) reserved in the layout before it.
+fn swatch_shift_before(hexes: &[RowHex], col: usize) -> f32 {
+    hexes.iter().filter(|h| h.start_col <= col).count() as f32 * (SWATCH_PX + SWATCH_GAP)
+}
+
+fn rgb_to_hsv(color: Color) -> (f32, f32, f32) {
+    let (r, g, b) = color.to_rgb8();
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * (((g - b) / d) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    let s = if max == 0.0 { 0.0 } else { d / max };
+    (h, s, max)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> Color {
+    let h = h.rem_euclid(360.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let channel = |f: f32| ((f + m) * 255.0).round().clamp(0.0, 255.0) as u32;
+    Color::hex((channel(r) << 16) | (channel(g) << 8) | channel(b))
 }
 
 impl Default for AreaState {
@@ -212,6 +377,8 @@ impl Default for AreaState {
             last_click_pos: 0,
             click_count: 0,
             alt_drag: None,
+            swatches: Vec::new(),
+            picker: None,
             engine: BufferEngine::new(),
         }
     }
@@ -1020,6 +1187,9 @@ impl TextArea {
                 s.session_text = Some(cur.clone());
                 Trans::Start
             } else if was && !focused {
+                // Losing focus dismisses the color picker (clicks
+                // outside the widget never reach its event handler).
+                s.picker = None;
                 match s.session_text.take() {
                     Some(before) if before != cur => Trans::End(cur.clone()),
                     _ => Trans::None,
@@ -1480,16 +1650,11 @@ impl TextArea {
         }
     }
 
-    fn range_styled(engine: &BufferEngine, s: usize, e: usize) -> bool {
-        s < e
-            && engine
-                .styled_buffer()
-                .spans()
-                .iter()
-                .any(|sp| sp.start < e && s < sp.end)
-    }
-
     fn backspace(&self, word: bool) {
+        // Backspace always deletes the character before the caret.
+        // (It used to first strip styling from a styled character at
+        // a span boundary, which made deleting highlighted code take
+        // several presses per character.)
         if !self.editable {
             return;
         }
@@ -1499,43 +1664,6 @@ impl TextArea {
         let source = self.source.clone();
 
         if self.with_state(|s| s.carets.len() <= 1) {
-            if !word {
-                let stripped = self.with_state(|s| {
-                    source.ensure(&mut s.engine);
-                    let len = s.engine.len_chars();
-                    let caret = Self::main_of(s).offset.min(len);
-                    let caret_b = s.engine.to_bytes(caret);
-                    let total_b = s.engine.to_bytes(len);
-                    if caret == 0 {
-                        return false;
-                    }
-                    let from_b = sequoia_buffer::prev_grapheme(s.engine.buffer(), caret_b);
-                    if from_b == caret_b || !Self::range_styled(&s.engine, from_b, caret_b) {
-                        return false;
-                    }
-                    let next_styled = if caret_b < total_b {
-                        let to_b = sequoia_buffer::next_grapheme(s.engine.buffer(), caret_b);
-                        Self::range_styled(&s.engine, caret_b, to_b)
-                    } else {
-                        false
-                    };
-                    if next_styled {
-                        return false;
-                    }
-                    s.engine.clear_attr(from_b..caret_b);
-                    source.commit(&mut s.engine);
-
-                    Self::main_mut(s).offset = s.engine.to_chars(caret_b).min(s.engine.len_chars());
-                    Self::main_mut(s).anchor = None;
-                    s.goal_x = None;
-                    Self::reset_escalate(s);
-                    true
-                });
-                if stripped {
-                    self.bump();
-                    return;
-                }
-            }
             self.with_state(|s| {
                 source.ensure(&mut s.engine);
                 let len = s.engine.len_chars();
@@ -1561,51 +1689,18 @@ impl TextArea {
         self.with_state(|s| {
             source.ensure(&mut s.engine);
             let len = s.engine.len_chars();
-            let total_b = s.engine.to_bytes(len);
 
             let pre_bytes: Vec<usize> = s
                 .carets
                 .iter()
                 .map(|c| s.engine.to_bytes(c.offset.min(len)))
                 .collect();
-            let mut stripped_bytes: Vec<usize> = Vec::new();
-            if !word {
-                for c in s.carets.iter() {
-                    debug_assert!(c.selected().is_none());
-                    let caret = c.offset.min(len);
-                    if caret == 0 {
-                        continue;
-                    }
-                    let caret_b = s.engine.to_bytes(caret);
-                    let from_b = sequoia_buffer::prev_grapheme(s.engine.buffer(), caret_b);
-                    if from_b == caret_b || !Self::range_styled(&s.engine, from_b, caret_b) {
-                        continue;
-                    }
-                    let next_styled = if caret_b < total_b {
-                        let to_b = sequoia_buffer::next_grapheme(s.engine.buffer(), caret_b);
-                        Self::range_styled(&s.engine, caret_b, to_b)
-                    } else {
-                        false
-                    };
-                    if next_styled {
-                        continue;
-                    }
-                    s.engine.clear_attr(from_b..caret_b);
-                    stripped_bytes.push(caret_b);
-                }
-                if !stripped_bytes.is_empty() {
-                    source.commit(&mut s.engine);
-                }
-            }
 
             let mut ranges: Vec<(usize, usize)> = Vec::new();
             let mut owners: Vec<usize> = Vec::new();
             for (i, c) in s.carets.iter().enumerate() {
                 let caret = c.offset.min(len);
                 let caret_b = s.engine.to_bytes(caret);
-                if stripped_bytes.contains(&caret_b) {
-                    continue;
-                }
                 if caret == 0 {
                     continue;
                 }
@@ -2968,6 +3063,94 @@ impl TextArea {
         self.bump();
     }
 
+    /// Handles a pointer press/move against the color swatches and
+    /// the open color picker. Returns true when the event was
+    /// consumed (picker opened/used), false to let normal caret
+    /// handling proceed. `pos` is in window coordinates.
+    fn picker_pointer(&self, pos: Point, widget: Rect, is_down: bool) -> bool {
+        #[derive(PartialEq)]
+        enum Act {
+            None,
+            Consumed,
+            Apply,
+        }
+        let mut act = Act::None;
+        self.with_state(|s| {
+            if s.picker.is_some() {
+                let mut outside = false;
+                if let Some(picker) = &mut s.picker {
+                    if picker.sv.contains(pos) {
+                        picker.sat =
+                            ((pos.x - picker.sv.left()) / picker.sv.size.width).clamp(0.0, 1.0);
+                        picker.val = 1.0
+                            - ((pos.y - picker.sv.top()) / picker.sv.size.height).clamp(0.0, 1.0);
+                        act = Act::Apply;
+                    } else if picker.hue_rect.contains(pos) {
+                        picker.hue_deg = 360.0
+                            * ((pos.x - picker.hue_rect.left()) / picker.hue_rect.size.width)
+                                .clamp(0.0, 1.0);
+                        act = Act::Apply;
+                    } else if picker.panel.contains(pos) {
+                        act = Act::Consumed;
+                    } else {
+                        outside = true;
+                    }
+                }
+                if outside {
+                    // Click outside the panel closes the picker; the
+                    // press may then open another swatch below or
+                    // fall through to normal caret handling.
+                    s.picker = None;
+                }
+            }
+            if s.picker.is_none()
+                && is_down
+                && let Some((rect, range, color)) =
+                    s.swatches.iter().find(|(r, _, _)| r.contains(pos)).cloned()
+            {
+                open_color_picker(&mut s.picker, rect, range, color, widget);
+                act = Act::Consumed;
+            }
+        });
+        match act {
+            Act::Apply => {
+                self.apply_picker_color();
+                self.bump();
+                true
+            }
+            Act::Consumed => {
+                self.bump();
+                true
+            }
+            Act::None => false,
+        }
+    }
+
+    /// Writes the picker's current HSV color back into the document
+    /// as a `#RRGGBB` word replacing the edited hex word.
+    fn apply_picker_color(&self) {
+        let source = self.source.clone();
+        self.with_state(|s| {
+            let Some(picker) = s.picker.clone() else {
+                return;
+            };
+            source.ensure(&mut s.engine);
+            let color = hsv_to_rgb(picker.hue_deg, picker.sat, picker.val);
+            let (r, g, b) = color.to_rgb8();
+            let hex = format!("#{r:02X}{g:02X}{b:02X}");
+            let range = picker.byte_range.clone();
+            if range.start > range.end || range.end > s.engine.to_bytes(s.engine.len_chars()) {
+                return;
+            }
+            s.engine.delete(range.clone());
+            s.engine.insert(range.start, &hex);
+            source.commit(&mut s.engine);
+            if let Some(p) = &mut s.picker {
+                p.byte_range = range.start..range.start + hex.len();
+            }
+        });
+    }
+
     fn handle_click(&self, caret: usize, extend: bool, alt: bool, now_ms: u128) {
         const TRIPLE_MS: u128 = 500;
         let source = self.source.clone();
@@ -3053,6 +3236,13 @@ impl TextArea {
     }
 
     fn on_key(&self, key: &KeyEvent, ctx: &mut EventCtx) {
+        // Esc closes the color picker first.
+        if key.key == Key::ESCAPE && self.with_state(|s| s.picker.is_some()) {
+            self.with_state(|s| s.picker = None);
+            self.bump();
+            ctx.handled();
+            return;
+        }
         let extend = key.modifiers.contains(Modifiers::SHIFT);
         let composing = self.with_state(|s| !s.preedit.is_empty());
         let ctrl =
@@ -3373,9 +3563,28 @@ impl TextArea {
             return 0;
         };
         let text = layout.row_text(row);
-        let col = ctx
-            .char_index_from_x(&text, size, weight, cx)
-            .min(row.end - row.start);
+        // Undo the inline swatch reservations: x positions after a
+        // swatch are shifted right by SWATCH_PX + SWATCH_GAP each.
+        let hexes = row_hexes(&text);
+        let mut shift = 0.0f32;
+        let mut col = text.chars().count();
+        for hex in &hexes {
+            let x_start = ctx.text_width_weighted(&text[..hex.byte_start], size, weight) + shift;
+            if cx < x_start {
+                col = ctx.char_index_from_x(&text, size, weight, (cx - shift).max(0.0));
+                break;
+            }
+            if cx < x_start + SWATCH_PX + SWATCH_GAP {
+                col = hex.start_col;
+                break;
+            }
+            shift += SWATCH_PX + SWATCH_GAP;
+            col = ctx.char_index_from_x(&text, size, weight, (cx - shift).max(0.0));
+        }
+        if hexes.is_empty() {
+            col = ctx.char_index_from_x(&text, size, weight, cx);
+        }
+        let col = col.min(row.end - row.start);
         row.start + col
     }
 }
@@ -3563,6 +3772,25 @@ impl View for TextArea {
             }
             return;
         }
+        // Color swatches / picker get first chance at presses (and
+        // drags while pressed) before normal caret handling.
+        match event {
+            Event::Pointer(PointerEvent::Down {
+                button: PointerButton::Left,
+                pos,
+                ..
+            }) if self.picker_pointer(*pos, ctx.rect, true) => {
+                ctx.handled();
+                return;
+            }
+            Event::Pointer(PointerEvent::Move { pos, .. })
+                if ctx.state.pressed && self.picker_pointer(*pos, ctx.rect, false) =>
+            {
+                ctx.handled();
+                return;
+            }
+            _ => {}
+        }
         match event {
             Event::Pointer(PointerEvent::Down {
                 button: PointerButton::Left,
@@ -3644,6 +3872,14 @@ impl View for TextArea {
 
     fn paint_self(&self, ctx: &mut PaintCtx) {
         self.note_focus(ctx.state.focused);
+        // Sync the engine from the source document first (cheap
+        // no-op when already synced), so externally set styled
+        // documents show their spans on the first paint instead of
+        // only after the first click/keypress ensures them.
+        let source = self.source.clone();
+        self.with_state(|s| {
+            source.ensure(&mut s.engine);
+        });
         let rect = ctx.rect;
         if rect.size.width <= 0.0 || rect.size.height <= 0.0 {
             return;
@@ -3709,7 +3945,9 @@ impl View for TextArea {
         let caret_col = comp_start
             .saturating_sub(caret_span.start)
             .min(caret_span.end - caret_span.start);
-        let base_x = row_prefix_x(ctx, &layout, &caret_span, caret_col, size, weight);
+        let caret_hexes = row_hexes(&layout.row_text(&caret_span));
+        let base_x = row_prefix_x(ctx, &layout, &caret_span, caret_col, size, weight)
+            + swatch_shift_before(&caret_hexes, caret_col);
         let caret_x = if composing {
             let inside = match preedit_cursor {
                 Some((cur, _)) => {
@@ -3803,13 +4041,16 @@ impl View for TextArea {
                         continue;
                     }
                     let row_chars = row.end - row.start;
+                    let hexes = row_hexes(&layout.row_text(row));
                     let col0 = s0.saturating_sub(row.start).min(row_chars);
-                    let x0 = row_prefix_x(ctx, &layout, row, col0, size, weight);
+                    let x0 = row_prefix_x(ctx, &layout, row, col0, size, weight)
+                        + swatch_shift_before(&hexes, col0);
                     let x1 = if s1 > row.end {
                         width.max(x0 + 4.0)
                     } else {
                         let col1 = s1.saturating_sub(row.start).min(row_chars);
                         row_prefix_x(ctx, &layout, row, col1, size, weight)
+                            + swatch_shift_before(&hexes, col1)
                     };
                     if x1 > x0 {
                         ctx.quad(
@@ -3822,6 +4063,7 @@ impl View for TextArea {
             }
         }
 
+        let mut swatch_rects: Vec<(Rect, std::ops::Range<usize>, Color)> = Vec::new();
         let styled_doc = matches!(self.source, DocSource::Styled(_));
         if layout.text.is_empty() && preedit.is_empty() && !self.placeholder.is_empty() {
             for (row, line) in split_lines(&self.placeholder).iter().enumerate() {
@@ -3847,7 +4089,8 @@ impl View for TextArea {
                     let end_col = comp_end.saturating_sub(row.start).min(line_chars);
                     let before: String = line.chars().take(caret_col.min(line_chars)).collect();
                     let after: String = line.chars().skip(end_col).collect();
-                    let bx = ctx.text_width_weighted(&before, size, weight);
+                    let bx = ctx.text_width_weighted(&before, size, weight)
+                        + swatch_shift_before(&row_hexes(&line), caret_col);
                     ctx.draw_text_weighted(
                         &before,
                         (ox, baseline_at(ri)),
@@ -3885,25 +4128,206 @@ impl View for TextArea {
                     });
                     let row_byte_start = self.with_state(|s| s.engine.to_bytes(row.start));
                     let row_text_str = layout.row_text(row);
-                    let tspans =
-                        styled_spans_to_text_spans(&row_text_str, row_byte_start, &row_spans);
                     let wrap_w = if self.soft_wrap {
                         width.max(1.0)
                     } else {
                         1_000_000.0
                     };
-                    let rich = ctx.shape_rich_full(
-                        &tspans,
-                        size,
-                        wrap_w,
-                        self.wrap_mode,
-                        0.0,
-                        RichAlign::Left,
-                    );
-                    ctx.draw_rich(&rich, (ox, top_at(ri)), text_color);
+                    // Draw in segments split at #hex words, with a
+                    // swatch reserved inline before each word, so
+                    // following text shifts right instead of the
+                    // swatch overlapping neighboring glyphs.
+                    let hexes = row_hexes(&row_text_str);
+                    let mut x = ox;
+                    let mut prev_byte = 0usize;
+                    let mut segments: Vec<(usize, usize)> = Vec::new();
+                    for hex in &hexes {
+                        segments.push((prev_byte, hex.byte_start));
+                        prev_byte = hex.byte_end;
+                    }
+                    segments.push((prev_byte, row_text_str.len()));
+                    for (seg_idx, &(seg_start, seg_end)) in segments.iter().enumerate() {
+                        let seg = &row_text_str[seg_start..seg_end];
+                        let tspans =
+                            styled_spans_to_text_spans(seg, row_byte_start + seg_start, &row_spans);
+                        let rich = ctx.shape_rich_full(
+                            &tspans,
+                            size,
+                            wrap_w,
+                            self.wrap_mode,
+                            0.0,
+                            RichAlign::Left,
+                        );
+                        ctx.draw_rich(&rich, (x, top_at(ri)), text_color);
+                        x += ctx.text_width_weighted(seg, size, weight);
+                        if seg_idx < hexes.len() {
+                            let hex = &hexes[seg_idx];
+                            let rect = Rect::from_xywh(
+                                x,
+                                top_at(ri) + (line_h - SWATCH_PX) / 2.0,
+                                SWATCH_PX,
+                                SWATCH_PX,
+                            );
+                            ctx.quad(
+                                Rect::from_xywh(
+                                    rect.left() - 1.0,
+                                    rect.top() - 1.0,
+                                    rect.size.width + 2.0,
+                                    rect.size.height + 2.0,
+                                ),
+                                Color::hex(0x888888),
+                                1.0,
+                            );
+                            ctx.quad(rect, hex.color, 1.0);
+                            swatch_rects.push((
+                                rect,
+                                row_byte_start + hex.byte_start..row_byte_start + hex.byte_end,
+                                hex.color,
+                            ));
+                            x += SWATCH_PX + SWATCH_GAP;
+                        }
+                    }
                 } else {
-                    ctx.draw_text_weighted(&line, (ox, baseline_at(ri)), size, weight, text_color);
+                    let hexes = row_hexes(&line);
+                    if hexes.is_empty() {
+                        ctx.draw_text_weighted(
+                            &line,
+                            (ox, baseline_at(ri)),
+                            size,
+                            weight,
+                            text_color,
+                        );
+                    } else {
+                        let row_byte_start = self.with_state(|s| s.engine.to_bytes(row.start));
+                        let mut x = ox;
+                        let mut prev_byte = 0usize;
+                        for hex in &hexes {
+                            let seg = &line[prev_byte..hex.byte_start];
+                            ctx.draw_text_weighted(
+                                seg,
+                                (x, baseline_at(ri)),
+                                size,
+                                weight,
+                                text_color,
+                            );
+                            x += ctx.text_width_weighted(seg, size, weight);
+                            let rect = Rect::from_xywh(
+                                x,
+                                top_at(ri) + (line_h - SWATCH_PX) / 2.0,
+                                SWATCH_PX,
+                                SWATCH_PX,
+                            );
+                            ctx.quad(
+                                Rect::from_xywh(
+                                    rect.left() - 1.0,
+                                    rect.top() - 1.0,
+                                    rect.size.width + 2.0,
+                                    rect.size.height + 2.0,
+                                ),
+                                Color::hex(0x888888),
+                                1.0,
+                            );
+                            ctx.quad(rect, hex.color, 1.0);
+                            swatch_rects.push((
+                                rect,
+                                row_byte_start + hex.byte_start..row_byte_start + hex.byte_end,
+                                hex.color,
+                            ));
+                            x += SWATCH_PX + SWATCH_GAP;
+                            prev_byte = hex.byte_end;
+                        }
+                        ctx.draw_text_weighted(
+                            &line[prev_byte..],
+                            (x, baseline_at(ri)),
+                            size,
+                            weight,
+                            text_color,
+                        );
+                    }
                 }
+            }
+        }
+
+        self.with_state(|s| s.swatches = swatch_rects);
+
+        // The open picker paints on top of everything.
+        if !self.disabled {
+            // An unfocused area never shows the picker (focus loss
+            // clears it in note_focus; this also covers paints that
+            // happen without a focus transition being observed).
+            let focused = ctx.state.focused;
+            if !focused {
+                self.with_state(|s| s.picker = None);
+            }
+            if focused && let Some(picker) = self.with_state(|s| s.picker.clone()) {
+                let panel = picker.panel;
+                let border = Rect::from_xywh(
+                    panel.left() - 1.0,
+                    panel.top() - 1.0,
+                    panel.size.width + 2.0,
+                    panel.size.height + 2.0,
+                );
+                ctx.quad(border, Color::hex(0x666666), 4.0);
+                ctx.quad(panel, Color::hex(0x2B2B2B), 4.0);
+                let current = hsv_to_rgb(picker.hue_deg, picker.sat, picker.val);
+                let (cr, cg, cb) = current.to_rgb8();
+                ctx.draw_text_weighted(
+                    &format!("#{cr:02X}{cg:02X}{cb:02X}"),
+                    (panel.left() + 12.0, panel.top() + 20.0),
+                    12.0,
+                    weight,
+                    Color::WHITE,
+                );
+                let preview = Rect::from_xywh(panel.right() - 36.0, panel.top() + 8.0, 24.0, 14.0);
+                ctx.quad(preview, current, 2.0);
+                // Saturation/value grid.
+                let cols = 26usize;
+                let rows_n = 13usize;
+                let cw = picker.sv.size.width / cols as f32;
+                let ch = picker.sv.size.height / rows_n as f32;
+                for iy in 0..rows_n {
+                    for ix in 0..cols {
+                        let s = ix as f32 / (cols - 1) as f32;
+                        let v = 1.0 - iy as f32 / (rows_n - 1) as f32;
+                        ctx.quad(
+                            Rect::from_xywh(
+                                picker.sv.left() + ix as f32 * cw,
+                                picker.sv.top() + iy as f32 * ch,
+                                cw + 0.5,
+                                ch + 0.5,
+                            ),
+                            hsv_to_rgb(picker.hue_deg, s, v),
+                            0.0,
+                        );
+                    }
+                }
+                // Hue strip.
+                let hw = picker.hue_rect.size.width / cols as f32;
+                for ix in 0..cols {
+                    ctx.quad(
+                        Rect::from_xywh(
+                            picker.hue_rect.left() + ix as f32 * hw,
+                            picker.hue_rect.top(),
+                            hw + 0.5,
+                            picker.hue_rect.size.height,
+                        ),
+                        hsv_to_rgb(ix as f32 / (cols - 1) as f32 * 360.0, 1.0, 1.0),
+                        0.0,
+                    );
+                }
+                // Current SV marker.
+                let mx = picker.sv.left() + picker.sat * picker.sv.size.width;
+                let my = picker.sv.top() + (1.0 - picker.val) * picker.sv.size.height;
+                ctx.quad(
+                    Rect::from_xywh(mx - 4.0, my - 4.0, 8.0, 8.0),
+                    Color::WHITE,
+                    4.0,
+                );
+                ctx.quad(
+                    Rect::from_xywh(mx - 2.0, my - 2.0, 4.0, 4.0),
+                    Color::BLACK,
+                    2.0,
+                );
             }
         }
 
@@ -3961,6 +4385,45 @@ mod tests {
 
     fn chars_of(s: &str) -> Vec<char> {
         s.chars().collect()
+    }
+
+    #[test]
+    fn find_hex_colors_scans_words() {
+        let found = find_hex_colors("a #FF0000 b #0F0 c #12345 d e#FFF f #GGGGGG g #AABBCCx h");
+        let ranges: Vec<(usize, usize)> = found.iter().map(|(r, _)| (r.start, r.end)).collect();
+        assert_eq!(ranges, vec![(2, 9), (12, 16)]);
+        assert_eq!(found[0].1, Color::hex(0xFF0000));
+        assert_eq!(found[1].1, Color::hex(0x00FF00));
+        assert!(find_hex_colors("no colors").is_empty());
+    }
+
+    #[test]
+    fn swatch_shift_counts_hexes_before_col() {
+        let hexes = row_hexes("background-color: #2C1D1D;");
+        assert_eq!(hexes.len(), 1);
+        assert_eq!(hexes[0].start_col, 18);
+        assert_eq!(hexes[0].byte_end - hexes[0].byte_start, 7);
+        // No shift before the swatch, full swatch+gap from its start on.
+        assert_eq!(swatch_shift_before(&hexes, 0), 0.0);
+        assert_eq!(swatch_shift_before(&hexes, 17), 0.0);
+        assert_eq!(swatch_shift_before(&hexes, 18), SWATCH_PX + SWATCH_GAP);
+        assert_eq!(swatch_shift_before(&hexes, 25), SWATCH_PX + SWATCH_GAP);
+    }
+
+    #[test]
+    fn hsv_roundtrip() {
+        for hex in [
+            0xFF0000u32,
+            0x00FF00,
+            0x0000FF,
+            0x111111,
+            0xAABBCC,
+            0x000000,
+            0xFFFFFF,
+        ] {
+            let (h, s, v) = rgb_to_hsv(Color::hex(hex));
+            assert_eq!(hsv_to_rgb(h, s, v), Color::hex(hex), "hex {hex:06X}");
+        }
     }
 
     #[test]

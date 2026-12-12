@@ -301,20 +301,6 @@ impl BufferEngine {
             .push_attr_change(0..self.buf.len_bytes(), before, after);
     }
 
-    pub(crate) fn clear_attr(&mut self, range: Range<usize>) {
-        let len = self.buf.len_bytes();
-        let s = self.buf.snap(range.start.min(len));
-        let e = self.buf.snap(range.end.min(len).max(s));
-        if s == e {
-            return;
-        }
-        let before = self.buf.spans().to_vec();
-        self.buf.clear_attr(s..e);
-        let after = self.buf.spans().to_vec();
-        self.undo
-            .push_attr_change(0..self.buf.len_bytes(), before, after);
-    }
-
     pub(crate) fn fit_prefix(s: &str, allowed: usize) -> &str {
         if s.chars().count() <= allowed {
             return s;
