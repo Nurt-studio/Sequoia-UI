@@ -13,6 +13,7 @@ use futures_core::Future;
 use sequoia_reactive::Signal;
 
 use crate::emitter::{Emitter, StreamKind, StreamMsgAny};
+use crate::resource::Resource;
 use crate::task::{TaskHandle, TaskId};
 use crate::wake::{WakeFn, noop_wake};
 
@@ -201,6 +202,34 @@ impl AsyncRuntime {
         self.spawn_future(future, move |v| signal.set(v))
     }
 
+    /// Runs `future` and completes `resource` with its value, ignoring
+    /// stale results (a newer load superseded this one).
+    pub fn spawn_resource<T, F>(&self, resource: &Resource<T>, future: F) -> TaskHandle
+    where
+        T: Clone + PartialEq + Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        let loading = resource.begin_loading();
+        let resource = resource.clone();
+        self.spawn_future(future, move |v| resource.complete(loading, v))
+    }
+
+    /// [`Self::spawn_resource`] for fallible loads: the error is stored on
+    /// the resource instead of a value.
+    pub fn spawn_resource_result<T, E, F>(&self, resource: &Resource<T>, future: F) -> TaskHandle
+    where
+        T: Clone + PartialEq + Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let loading = resource.begin_loading();
+        let resource = resource.clone();
+        self.spawn_future(future, move |r| match r {
+            Ok(v) => resource.complete(loading, v),
+            Err(e) => resource.fail(loading, e.to_string()),
+        })
+    }
+
     pub fn pending(&self) -> Signal<u64> {
         self.inner.pending.clone()
     }
@@ -341,7 +370,8 @@ impl Drop for Pool {
     }
 }
 
-pub(crate) fn default_threads() -> usize {
+/// Worker count for a runtime that leaves one core free for the UI thread.
+pub fn default_threads() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get().saturating_sub(1).max(1))
         .unwrap_or(1)

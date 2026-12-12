@@ -1,13 +1,14 @@
-use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
+//! Platform executor: a thin adapter over `sequoia_async::AsyncRuntime`.
+//!
+//! The worker pool, completion channel and drain logic live in
+//! `sequoia-async` (one implementation, shared with embedders that drive
+//! their own event loops via `AsyncRuntime::with_wake`). This wrapper only
+//! adds what is platform-specific: waking the winit event loop through an
+//! `EventLoopProxy<UserEvent>`, the `JobId` handle type, and the
+//! view-scoped spawn helpers that need `sequoia_view::Runtime`.
 
 use futures_core::Future;
-use sequoia_async::{Emitter, Resource, ScopedTask, StreamKind, StreamMsgAny, TaskId};
+use sequoia_async::{AsyncRuntime, Emitter, Resource, ScopedTask, TaskHandle, TaskId};
 use sequoia_reactive::Signal;
 use sequoia_view::{ElementId, Runtime};
 use winit::event_loop::EventLoopProxy;
@@ -29,69 +30,29 @@ impl JobId {
     pub fn task_id(self) -> TaskId {
         TaskId::new(self.0)
     }
-}
 
-impl From<TaskId> for JobId {
-    fn from(id: TaskId) -> Self {
-        Self(id.get())
+    fn from_handle(handle: &TaskHandle) -> Self {
+        Self(handle.id().get())
     }
 }
 
-enum JobMsg {
-    Done(u64, Box<dyn Any + Send>),
-
-    Panicked(u64),
-}
-
-type Apply = Box<dyn FnOnce(Box<dyn Any + Send>)>;
-
-type StreamApply = Rc<dyn Fn(Box<dyn Any + Send>)>;
-
-type Job = Box<dyn FnOnce() + Send + 'static>;
-
-const THREAD_NAME: &str = "sequoia-job";
-
+/// Thread-pool executor that runs work/futures off the UI thread and
+/// applies their results back on it (see `sequoia_async::AsyncRuntime`).
 #[derive(Clone)]
 pub struct Executor {
-    inner: Rc<Inner>,
-}
-
-struct Inner {
-    pool: Arc<Pool>,
-
-    done: Receiver<JobMsg>,
-
-    applies: RefCell<HashMap<u64, Apply>>,
-
-    streams: RefCell<HashMap<u64, StreamApply>>,
-
-    stream_tx: Sender<StreamMsgAny>,
-
-    stream_rx: Receiver<StreamMsgAny>,
-
-    pending: Signal<u64>,
-
-    next_id: Cell<u64>,
-
-    proxy: Option<EventLoopProxy<UserEvent>>,
+    rt: AsyncRuntime,
 }
 
 impl Executor {
     pub(crate) fn new(proxy: Option<EventLoopProxy<UserEvent>>, threads: usize) -> Self {
-        let (results_tx, results_rx) = channel::<JobMsg>();
-        let (stream_tx, stream_rx) = channel::<StreamMsgAny>();
-        Self {
-            inner: Rc::new(Inner {
-                pool: Pool::new(threads, results_tx),
-                done: results_rx,
-                applies: RefCell::new(HashMap::new()),
-                streams: RefCell::new(HashMap::new()),
-                stream_tx,
-                stream_rx,
-                pending: Signal::new(0),
-                next_id: Cell::new(1),
-                proxy,
+        let wake = match proxy {
+            Some(proxy) => sequoia_async::fn_wake(move || {
+                let _ = proxy.send_event(UserEvent::Wake);
             }),
+            None => sequoia_async::noop_wake(),
+        };
+        Self {
+            rt: AsyncRuntime::with_wake(threads, wake),
         }
     }
 
@@ -101,33 +62,7 @@ impl Executor {
         W: FnOnce() -> T + Send + 'static,
         A: FnOnce(T) + 'static,
     {
-        let id = self.inner.next_id.get();
-        self.inner.next_id.set(id + 1);
-
-        self.inner.applies.borrow_mut().insert(
-            id,
-            Box::new(move |any: Box<dyn Any + Send>| {
-                if let Ok(value) = any.downcast::<T>() {
-                    apply(*value);
-                }
-            }),
-        );
-        self.inner.pending.update(|n| *n += 1);
-
-        let tx = self.inner.pool.results_tx();
-        let proxy = self.inner.proxy.clone();
-        self.inner.pool.submit(Box::new(move || {
-            let msg = match catch_unwind(AssertUnwindSafe(work)) {
-                Ok(value) => JobMsg::Done(id, Box::new(value)),
-                Err(_) => JobMsg::Panicked(id),
-            };
-            let _ = tx.send(msg);
-
-            if let Some(proxy) = &proxy {
-                let _ = proxy.send_event(UserEvent::Wake);
-            }
-        }));
-        JobId(id)
+        JobId::from_handle(&self.rt.spawn_blocking(work, apply))
     }
 
     pub fn spawn_scoped_rt<T, W, A>(&self, rt: &Runtime, el: ElementId, work: W, apply: A) -> JobId
@@ -175,17 +110,7 @@ impl Executor {
     }
 
     pub fn cancel(&self, id: JobId) -> bool {
-        let mut hit = false;
-        if self.inner.applies.borrow_mut().remove(&id.0).is_some() {
-            hit = true;
-        }
-        if self.inner.streams.borrow_mut().remove(&id.0).is_some() {
-            hit = true;
-        }
-        if hit {
-            self.inner.pending.update(|n| *n = n.saturating_sub(1));
-        }
-        hit
+        self.rt.cancel(id.task_id())
     }
 
     pub fn scoped(&self, id: JobId) -> ScopedTask {
@@ -199,30 +124,7 @@ impl Executor {
         F: Future<Output = T> + Send + 'static,
         A: FnOnce(T) + 'static,
     {
-        let id = self.inner.next_id.get();
-        self.inner.next_id.set(id + 1);
-        self.inner.applies.borrow_mut().insert(
-            id,
-            Box::new(move |any: Box<dyn Any + Send>| {
-                if let Ok(value) = any.downcast::<T>() {
-                    apply(*value);
-                }
-            }),
-        );
-        self.inner.pending.update(|n| *n += 1);
-        let tx = self.inner.pool.results_tx();
-        let proxy = self.inner.proxy.clone();
-        self.inner.pool.submit(Box::new(move || {
-            let msg = match catch_unwind(AssertUnwindSafe(|| pollster::block_on(future))) {
-                Ok(value) => JobMsg::Done(id, Box::new(value)),
-                Err(_) => JobMsg::Panicked(id),
-            };
-            let _ = tx.send(msg);
-            if let Some(proxy) = &proxy {
-                let _ = proxy.send_event(UserEvent::Wake);
-            }
-        }));
-        JobId(id)
+        JobId::from_handle(&self.rt.spawn_future(future, apply))
     }
 
     pub fn spawn_future_scoped<T, F, A>(&self, future: F, apply: A) -> ScopedTask
@@ -239,7 +141,7 @@ impl Executor {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.spawn_future(future, |()| {})
+        JobId::from_handle(&self.rt.spawn_task(future))
     }
 
     pub fn spawn_to_signal<T, F>(&self, signal: &Signal<T>, future: F) -> JobId
@@ -247,8 +149,7 @@ impl Executor {
         T: Clone + PartialEq + Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
-        let signal = signal.clone();
-        self.spawn_future(future, move |v| signal.set(v))
+        JobId::from_handle(&self.rt.spawn_to_signal(signal, future))
     }
 
     pub fn spawn_resource<T, F>(&self, resource: &Resource<T>, future: F) -> JobId
@@ -256,9 +157,7 @@ impl Executor {
         T: Clone + PartialEq + Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
-        let loading = resource.begin_loading();
-        let resource = resource.clone();
-        self.spawn_future(future, move |v| resource.complete(loading, v))
+        JobId::from_handle(&self.rt.spawn_resource(resource, future))
     }
 
     pub fn spawn_resource_result<T, E, F>(&self, resource: &Resource<T>, future: F) -> JobId
@@ -267,12 +166,7 @@ impl Executor {
         E: std::fmt::Display + Send + 'static,
         F: Future<Output = Result<T, E>> + Send + 'static,
     {
-        let loading = resource.begin_loading();
-        let resource = resource.clone();
-        self.spawn_future(future, move |r| match r {
-            Ok(v) => resource.complete(loading, v),
-            Err(e) => resource.fail(loading, e.to_string()),
-        })
+        JobId::from_handle(&self.rt.spawn_resource_result(resource, future))
     }
 
     pub fn spawn_stream<T, F, Make, C>(&self, make_future: Make, on_item: C) -> JobId
@@ -282,45 +176,7 @@ impl Executor {
         Make: FnOnce(Emitter<T>) -> F + Send + 'static,
         C: Fn(T) + 'static,
     {
-        let id = self.inner.next_id.get();
-        self.inner.next_id.set(id + 1);
-        let apply: StreamApply = Rc::new(move |any: Box<dyn Any + Send>| {
-            if let Ok(value) = any.downcast::<T>() {
-                on_item(*value);
-            }
-        });
-        self.inner.streams.borrow_mut().insert(id, apply);
-        self.inner.pending.update(|n| *n += 1);
-        let stx = self.inner.stream_tx.clone();
-        let proxy = self.inner.proxy.clone();
-        let wake_done = move || {
-            if let Some(proxy) = &proxy {
-                let _ = proxy.send_event(UserEvent::Wake);
-            }
-        };
-        let emitter = Emitter::new(
-            id,
-            stx.clone(),
-            std::sync::Arc::new({
-                let proxy = self.inner.proxy.clone();
-                move || {
-                    if let Some(proxy) = &proxy {
-                        let _ = proxy.send_event(UserEvent::Wake);
-                    }
-                }
-            }),
-        );
-        let future = make_future(emitter);
-        self.inner.pool.submit(Box::new(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| pollster::block_on(future)));
-            let kind = match outcome {
-                Ok(()) => StreamKind::Finished,
-                Err(_) => StreamKind::Panicked,
-            };
-            let _ = stx.send(StreamMsgAny { id, kind });
-            wake_done();
-        }));
-        JobId(id)
+        JobId::from_handle(&self.rt.spawn_stream(make_future, on_item))
     }
 
     pub fn spawn_stream_scoped<T, F, Make, C>(&self, make_future: Make, on_item: C) -> ScopedTask
@@ -335,174 +191,32 @@ impl Executor {
     }
 
     pub fn pending(&self) -> Signal<u64> {
-        self.inner.pending.clone()
+        self.rt.pending()
     }
 
     pub fn is_busy(&self) -> bool {
-        self.inner.pending.get_untracked() > 0
+        self.rt.is_busy()
     }
 
     pub fn threads(&self) -> usize {
-        self.inner.pool.threads()
+        self.rt.threads()
     }
 
     pub(crate) fn drain(&self) -> usize {
-        let mut handled = 0;
-        loop {
-            let msg = match self.inner.done.try_recv() {
-                Ok(msg) => msg,
-
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            };
-            let id = match &msg {
-                JobMsg::Done(id, _) | JobMsg::Panicked(id) => *id,
-            };
-
-            let apply = self.inner.applies.borrow_mut().remove(&id);
-            match (msg, apply) {
-                (JobMsg::Done(_, value), Some(apply)) => {
-                    apply(value);
-                    handled += 1;
-                    self.inner.pending.update(|n| *n = n.saturating_sub(1));
-                }
-                (JobMsg::Panicked(..), Some(_)) => {
-                    log::error!("sequoia-platform: task #{id} panicked — result dropped");
-                    handled += 1;
-                    self.inner.pending.update(|n| *n = n.saturating_sub(1));
-                }
-
-                (JobMsg::Done(..), None) | (JobMsg::Panicked(..), None) => {}
-            }
-        }
-        handled += self.drain_streams();
-        handled
-    }
-
-    fn drain_streams(&self) -> usize {
-        let mut handled = 0;
-        loop {
-            let msg = match self.inner.stream_rx.try_recv() {
-                Ok(msg) => msg,
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            };
-            match msg.kind {
-                StreamKind::Item(value) => {
-                    if let Some(apply) = self.inner.streams.borrow().get(&msg.id).cloned() {
-                        apply(value);
-                        handled += 1;
-                    }
-                }
-                StreamKind::Finished | StreamKind::Panicked => {
-                    let was = self.inner.streams.borrow_mut().remove(&msg.id).is_some();
-                    if was {
-                        if matches!(msg.kind, StreamKind::Panicked) {
-                            log::error!("sequoia-platform: stream #{} panicked — closed", msg.id);
-                        }
-                        self.inner.pending.update(|n| *n = n.saturating_sub(1));
-                        handled += 1;
-                    }
-                }
-
-                _ => {}
-            }
-        }
-        handled
-    }
-}
-
-impl std::fmt::Debug for Executor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Executor")
-            .field("threads", &self.threads())
-            .field("pending", &self.inner.pending.get_untracked())
-            .finish()
-    }
-}
-
-struct Pool {
-    jobs: Mutex<Option<Sender<Job>>>,
-
-    results: Mutex<Sender<JobMsg>>,
-
-    threads: usize,
-}
-
-impl Pool {
-    fn new(threads: usize, results_tx: Sender<JobMsg>) -> Arc<Self> {
-        let threads = threads.max(1);
-        let (jobs_tx, jobs_rx) = channel::<Job>();
-
-        let jobs_rx = Arc::new(Mutex::new(jobs_rx));
-        let mut started = 0;
-        for index in 0..threads {
-            let rx = Arc::clone(&jobs_rx);
-            let spawned = std::thread::Builder::new()
-                .name(format!("{THREAD_NAME}-{index}"))
-                .spawn(move || {
-                    loop {
-                        let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                        match job {
-                            Ok(job) => job(),
-
-                            Err(_) => break,
-                        }
-                    }
-                });
-            match spawned {
-                Ok(_) => started += 1,
-                Err(e) => log::error!("sequoia-platform: failed to start worker thread: {e}"),
-            }
-        }
-        if started == 0 {
-            log::error!("sequoia-platform: worker pool has no threads — tasks will wait");
-        }
-        Arc::new(Self {
-            jobs: Mutex::new(Some(jobs_tx)),
-            results: Mutex::new(results_tx),
-            threads: started,
-        })
-    }
-
-    fn submit(&self, job: Job) {
-        let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_ref() {
-            Some(tx) => {
-                if tx.send(job).is_err() {
-                    log::error!("sequoia-platform: failed to queue task");
-                }
-            }
-            None => log::error!("sequoia-platform: executor already released"),
-        }
-    }
-
-    fn results_tx(&self) -> Sender<JobMsg> {
-        self.results
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn threads(&self) -> usize {
-        self.threads
-    }
-}
-
-impl Drop for Pool {
-    fn drop(&mut self) {
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.rt.drain()
     }
 }
 
 pub(crate) fn default_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).max(1))
-        .unwrap_or(1)
+    sequoia_async::default_threads()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     fn detached(threads: usize) -> Executor {

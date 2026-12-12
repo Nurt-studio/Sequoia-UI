@@ -2,7 +2,8 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use futures_core::Stream;
@@ -21,11 +22,120 @@ impl std::error::Error for TimeoutError {}
 
 pub type Elapsed = TimeoutError;
 
+/// Shared timer driving every `sleep`/`timeout`/`ticks` wakeup.
+///
+/// One long-lived thread sleeps on a condvar until the earliest deadline
+/// in the queue, then wakes everything due. This replaces the previous
+/// design that spawned a fresh OS thread on every `poll`, and keeps
+/// `sleep` from blocking the polling (worker/UI) thread.
+struct Timer {
+    queue: Mutex<Vec<(Instant, Waker)>>,
+    changed: Condvar,
+}
+
+static TIMER: OnceLock<Arc<Timer>> = OnceLock::new();
+
+fn timer() -> Arc<Timer> {
+    TIMER
+        .get_or_init(|| {
+            let timer = Arc::new(Timer {
+                queue: Mutex::new(Vec::new()),
+                changed: Condvar::new(),
+            });
+            let worker = Arc::clone(&timer);
+            let _ = std::thread::Builder::new()
+                .name("sequoia-async-timer".to_string())
+                .spawn(move || {
+                    loop {
+                        let due: Vec<Waker> = {
+                            let mut queue = worker.queue.lock().unwrap_or_else(|e| e.into_inner());
+                            loop {
+                                let now = Instant::now();
+                                let mut due = Vec::new();
+                                let mut index = 0;
+                                while index < queue.len() {
+                                    if queue[index].0 <= now {
+                                        due.push(queue.swap_remove(index).1);
+                                    } else {
+                                        index += 1;
+                                    }
+                                }
+                                if !due.is_empty() {
+                                    break due;
+                                }
+                                let wait = queue
+                                    .iter()
+                                    .map(|(deadline, _)| deadline.saturating_duration_since(now))
+                                    .min();
+                                queue = match wait {
+                                    Some(wait) => {
+                                        worker
+                                            .changed
+                                            .wait_timeout(queue, wait)
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .0
+                                    }
+                                    None => worker
+                                        .changed
+                                        .wait(queue)
+                                        .unwrap_or_else(|e| e.into_inner()),
+                                };
+                            }
+                        };
+                        for waker in due {
+                            waker.wake();
+                        }
+                    }
+                });
+            timer
+        })
+        .clone()
+}
+
+/// Registers `waker` to be woken at `deadline` (deduplicated per waker +
+/// deadline, so repeated polls do not pile up entries).
+fn schedule(waker: &Waker, deadline: Instant) {
+    let timer = timer();
+    let mut queue = timer.queue.lock().unwrap_or_else(|e| e.into_inner());
+    if queue
+        .iter()
+        .any(|(at, queued)| *at == deadline && queued.will_wake(waker))
+    {
+        return;
+    }
+    queue.push((deadline, waker.clone()));
+    drop(queue);
+    timer.changed.notify_all();
+}
+
+pin_project! {
+    struct Sleep {
+        deadline: Instant,
+    }
+}
+
+impl Future for Sleep {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if Instant::now() >= self.deadline {
+            return Poll::Ready(());
+        }
+        schedule(cx.waker(), self.deadline);
+        Poll::Pending
+    }
+}
+
+/// Sleeps without blocking the polling thread: the returned future only
+/// completes once the shared timer thread wakes it at `duration`.
 pub async fn sleep(duration: Duration) {
     if duration.is_zero() {
         return;
     }
-    std::thread::sleep(duration);
+    Sleep {
+        deadline: Instant::now() + duration,
+    }
+    .await;
 }
 
 pin_project! {
@@ -58,13 +168,7 @@ impl<F: Future> Future for Timeout<F> {
             return Poll::Ready(Err(TimeoutError));
         }
 
-        let waker = cx.waker().clone();
-        let wait = (*this.deadline).saturating_duration_since(Instant::now());
-        let wait = wait.min(Duration::from_millis(10));
-        std::thread::spawn(move || {
-            std::thread::sleep(wait);
-            waker.wake();
-        });
+        schedule(cx.waker(), *this.deadline);
         Poll::Pending
     }
 }
@@ -100,7 +204,7 @@ impl Interval {
     pub async fn tick(&mut self) {
         let now = Instant::now();
         if self.next > now {
-            std::thread::sleep(self.next - now);
+            sleep(self.next - now).await;
         }
         self.next = Instant::now() + self.period;
     }
@@ -135,12 +239,7 @@ impl Stream for Ticks {
             this.interval.next = now + this.interval.period;
             return Poll::Ready(Some(now));
         }
-        let waker = cx.waker().clone();
-        let wait = this.interval.next.saturating_duration_since(now);
-        std::thread::spawn(move || {
-            std::thread::sleep(wait.min(Duration::from_millis(50)));
-            waker.wake();
-        });
+        schedule(cx.waker(), this.interval.next);
         Poll::Pending
     }
 }
@@ -216,6 +315,18 @@ mod tests {
         let t = Instant::now();
         pollster::block_on(sleep(Duration::ZERO));
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn sleep_waits_for_the_timer() {
+        let t = Instant::now();
+        pollster::block_on(sleep(Duration::from_millis(30)));
+        let elapsed = t.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(25),
+            "woke early: {elapsed:?}"
+        );
+        assert!(elapsed < Duration::from_secs(2), "woke late: {elapsed:?}");
     }
 
     #[test]

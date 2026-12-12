@@ -15,7 +15,7 @@ pub use emitter::{Emitter, StreamError};
 #[doc(hidden)]
 pub use emitter::{StreamKind, StreamMsgAny};
 pub use resource::{AsyncState, Resource};
-pub use runtime::AsyncRuntime;
+pub use runtime::{AsyncRuntime, default_threads};
 pub use signal_ext::{SignalAsyncExt, pipe_result_to_signal, pipe_to_signal};
 pub use stream::{backoff_delays, collect_stream, retry_with_backoff};
 pub use task::{JoinError, TaskHandle, TaskId};
