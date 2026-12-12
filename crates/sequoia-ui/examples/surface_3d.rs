@@ -357,6 +357,7 @@ struct AshCache {
 
 impl Drop for AshCache {
     fn drop(&mut self) {
+        // SAFETY: example cache owns `pipeline`/`module` created for `frame.device`; `Drop` destroys each exactly once.
         unsafe {
             self.device.destroy_pipeline(self.pipeline, None);
             self.device.destroy_shader_module(self.module, None);
@@ -379,6 +380,7 @@ impl AshScene3D {
         use ash::vk;
         let device = frame.device.clone();
         let words = spirv();
+        // SAFETY: `words` is the owned SPIR-V word buffer compiled above and outlives the call; `device` is cloned from the live frame.
         let module = unsafe {
             device
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
@@ -427,6 +429,7 @@ impl AshScene3D {
             .layout(frame.pipeline_layout)
             .render_pass(frame.render_pass)
             .subpass(0);
+        // SAFETY: `info` borrows only owned example state and the live frame's render pass/layout; the pipeline is stored in the cache that destroys it in `Drop`.
         let pipeline = unsafe {
             device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
@@ -453,6 +456,7 @@ impl AshSurfaceRenderer for AshScene3D {
             width: frame.region.width,
             height: frame.region.height,
         };
+        // SAFETY: called inside the host renderer's render callback on its recording command buffer with the surface region's own dimensions.
         unsafe {
             frame.device.cmd_set_viewport(
                 frame.command_buffer,

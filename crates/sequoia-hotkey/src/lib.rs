@@ -1,3 +1,15 @@
+//! Windows global hotkeys via a dedicated backend thread.
+//!
+//! # Safety invariants (Win32 FFI, the crate's only `unsafe`)
+//!
+//! All `unsafe` Win32 calls run on the single backend thread spawned by
+//! [`GlobalHotkeys::new`], which owns its message queue: hotkeys are
+//! registered against `NULL_HWND` (thread-associated) and only ever
+//! unregistered by that same thread for ids it allocated itself. Every
+//! `unsafe` block carries a `// SAFETY:` comment tying its arguments to
+//! those invariants (thread id captured at spawn, `MSG` values owned by the
+//! backend loop, zero payloads in wake-up messages).
+
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -112,6 +124,7 @@ pub struct GlobalHotkeys {
 fn kick(thread_id: u32) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
+    // SAFETY: `thread_id`/`tid` is the backend thread's id captured when it spawned (ready channel / stored field); the message carries no payload pointers (WPARAM/LPARAM are zero), so nothing is dereferenced.
     unsafe {
         let _ = PostThreadMessageW(thread_id, WM_APP + 77, WPARAM(0), LPARAM(0));
     }
@@ -274,9 +287,11 @@ fn windows_backend<W: Fn() + Send + 'static>(
     const NULL_HWND: HWND = HWND(0);
 
     let mut peek = MSG::default();
+    // SAFETY: `peek` is a valid, initialized `MSG`; `NULL_HWND` peeks at this (backend) thread's own message queue.
     unsafe {
         let _ = PeekMessageW(&mut peek, NULL_HWND, 0, 0, PM_NOREMOVE);
     }
+    // SAFETY: `GetCurrentThreadId` has no preconditions and no aliasing requirements.
     let _ = ready.send(unsafe { GetCurrentThreadId() });
     let mut live: Vec<u32> = Vec::new();
     loop {
@@ -288,6 +303,7 @@ fn windows_backend<W: Fn() + Send + 'static>(
                     vk,
                     reply,
                 } => {
+                    // SAFETY: runs on the backend thread that owns the message queue; `NULL_HWND` associates the hotkey with this thread, `id` was allocated by this backend and `vk`/`mods` come from the `Key`/`Modifiers` mapping.
                     let ok = unsafe {
                         RegisterHotKey(NULL_HWND, id as i32, HOT_KEY_MODIFIERS(mods), vk as u32)
                     };
@@ -302,6 +318,7 @@ fn windows_backend<W: Fn() + Send + 'static>(
                     }
                 }
                 BackendMsg::Unregister { id } => {
+                    // SAFETY: `id` comes from this backend's own `live` registrations (drained/owned here), so only hotkeys this thread registered are removed.
                     unsafe {
                         let _ = UnregisterHotKey(NULL_HWND, id as i32);
                     }
@@ -309,6 +326,7 @@ fn windows_backend<W: Fn() + Send + 'static>(
                 }
                 BackendMsg::Shutdown => {
                     for id in live.drain(..) {
+                        // SAFETY: `id` comes from this backend's own `live` registrations (drained/owned here), so only hotkeys this thread registered are removed.
                         unsafe {
                             let _ = UnregisterHotKey(NULL_HWND, id as i32);
                         }
@@ -318,9 +336,11 @@ fn windows_backend<W: Fn() + Send + 'static>(
             }
         }
         let mut m = MSG::default();
+        // SAFETY: `m` is a valid, initialized `MSG` on the backend thread's stack; `NULL_HWND` reads this thread's queue.
         let got = unsafe { GetMessageW(&mut m, NULL_HWND, 0, 0) };
         if got.0 == 0 || got.0 == -1 {
             for id in live.drain(..) {
+                // SAFETY: `id` comes from this backend's own `live` registrations (drained/owned here), so only hotkeys this thread registered are removed.
                 unsafe {
                     let _ = UnregisterHotKey(NULL_HWND, id as i32);
                 }
@@ -387,6 +407,7 @@ mod tests {
             .backend_thread_id
             .expect("backend thread right after new()");
 
+        // SAFETY: `thread_id`/`tid` is the backend thread's id captured when it spawned (ready channel / stored field); the message carries no payload pointers (WPARAM/LPARAM are zero), so nothing is dereferenced.
         let posted = unsafe { PostThreadMessageW(tid, WM_APP + 77, WPARAM(0), LPARAM(0)) };
         assert!(
             posted.is_ok(),

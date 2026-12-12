@@ -15,6 +15,17 @@
 //! Covered: quads, shadows, glyphs, images, gradients, rounded clips, render
 //! targets, partial target damage and embedded surfaces. Backdrops, filters,
 //! isolated opacity groups and custom WGSL shaders are not implemented yet.
+//!
+//! # Safety invariants (Vulkan FFI)
+//!
+//! This crate is the workspace's main `unsafe` surface. The invariants the
+//! private `unsafe fn`s in `renderer`/`surface` rely on are: every Vulkan
+//! handle (instance, device, swapchain, images, buffers, fences/semaphores)
+//! is created by this crate, owned by exactly one Rust value, destroyed
+//! once by that owner while the device is still alive, and never touched
+//! concurrently — the renderer is driven from the platform UI thread. The
+//! public `unsafe fn`s on [`AshFrame`] state their caller contracts in
+//! `# Safety` sections; internal call sites carry `// SAFETY:` comments.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 

@@ -15,10 +15,12 @@ sequoia-input = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }
 
-# P3 audit: cargo does NOT allow overriding `workspace.lints` in a crate with
+# Cargo does NOT allow overriding `workspace.lints` in a crate with
 # `lints.workspace = true` — therefore hotkey repeats the table manually,
-# with `unsafe_code = "allow"` (the only permitted `unsafe` in the workspace:
-# Win32 FFI RegisterHotKey/UnregisterHotKey — see src/lib.rs).
+# with `unsafe_code = "allow"` for its Win32 FFI (RegisterHotKey /
+# UnregisterHotKey — see the safety invariants in src/lib.rs). The other
+# workspace `unsafe` surfaces are sequoia-render-ash (Vulkan) and the
+# `win32` module of sequoia-platform::system (tray/menus).
 [lints.rust]
 unsafe_code = "allow"
 # As in the workspace: no `missing_docs` (noise from ~4300 warnings).

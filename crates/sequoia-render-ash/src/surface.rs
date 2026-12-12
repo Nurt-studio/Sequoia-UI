@@ -41,6 +41,7 @@ impl VulkanSurface {
 
     /// Creates an instance and surface using `options`.
     pub fn with_options(window: Arc<Window>, options: &AshOptions) -> Result<Self, AshError> {
+        // SAFETY: `window` is an owned `Arc<Window>` moved into `init`, which keeps it alive for the surface's lifetime; `options` is only borrowed for the call.
         unsafe { Self::init(window, options) }
     }
 
@@ -169,6 +170,7 @@ impl VulkanSurface {
         &self,
         physical_device: vk::PhysicalDevice,
     ) -> Result<vk::SurfaceCapabilitiesKHR, AshError> {
+        // SAFETY: Vulkan handles are owned by this surface/frame and outlive the call (created in `Self::init`); the device/instance are still alive.
         unsafe {
             Ok(self
                 .surface_fn
@@ -181,6 +183,7 @@ impl VulkanSurface {
         &self,
         physical_device: vk::PhysicalDevice,
     ) -> Result<Vec<vk::SurfaceFormatKHR>, AshError> {
+        // SAFETY: Vulkan handles are owned by this surface/frame and outlive the call (created in `Self::init`); the device/instance are still alive.
         unsafe {
             Ok(self
                 .surface_fn
@@ -193,6 +196,7 @@ impl VulkanSurface {
         &self,
         physical_device: vk::PhysicalDevice,
     ) -> Result<Vec<vk::PresentModeKHR>, AshError> {
+        // SAFETY: Vulkan handles are owned by this surface/frame and outlive the call (created in `Self::init`); the device/instance are still alive.
         unsafe {
             Ok(self
                 .surface_fn
@@ -206,6 +210,7 @@ impl VulkanSurface {
         physical_device: vk::PhysicalDevice,
         queue_family: u32,
     ) -> Result<bool, AshError> {
+        // SAFETY: `self.surface` was created by `Self::init` on this instance and outlives the query; `physical_device`/`queue_family` come from the renderer's device pick on the same instance.
         unsafe {
             Ok(self.surface_fn.get_physical_device_surface_support(
                 physical_device,
@@ -218,6 +223,7 @@ impl VulkanSurface {
 
 impl Drop for VulkanSurface {
     fn drop(&mut self) {
+        // SAFETY: `Drop` runs once; `self.surface` and `self.instance` are owned by `VulkanSurface` and destroyed here before any field drops. Surface is destroyed before the instance that created it.
         unsafe {
             self.surface_fn.destroy_surface(self.surface, None);
             self.instance.destroy_instance(None);
@@ -306,26 +312,70 @@ impl AshFrame<'_> {
 
     pub fn suspend_render_pass(&self) {
         if self.render_pass_active.get() {
+            // SAFETY: guarded by `render_pass_active` above, so a render pass is active on this command buffer; the flag is cleared right after.
             unsafe { self.device.cmd_end_render_pass(self.command_buffer) };
             self.render_pass_active.set(false);
         }
     }
 
+    /// Resumes the frame render pass with `LOAD` after [`Self::suspend_render_pass`].
+    ///
+    /// # Safety
+    ///
+    /// The caller must guarantee that no render pass is currently open on
+    /// `command_buffer` other than the one tracked by `render_pass_active`
+    /// (i.e. `suspend_render_pass`/`resume_render_pass_load` calls are
+    /// balanced), and that `render_pass`/`framebuffer`/`size` still describe
+    /// the live target for this frame. The command buffer must be the
+    /// recording buffer owned by this frame.
     pub unsafe fn resume_render_pass_load(&self) {
         if self.render_pass_active.get() {
             return;
         }
-        let extent = vk::Extent2D { width: self.size.0, height: self.size.1 };
-        let clear = [vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 0.0] } }, vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } }];
+        let extent = vk::Extent2D {
+            width: self.size.0,
+            height: self.size.1,
+        };
+        let clear = [
+            vk::ClearValue {
+                color: vk::ClearColorValue {
+                    float32: [0.0, 0.0, 0.0, 0.0],
+                },
+            },
+            vk::ClearValue {
+                depth_stencil: vk::ClearDepthStencilValue {
+                    depth: 1.0,
+                    stencil: 0,
+                },
+            },
+        ];
         let info = vk::RenderPassBeginInfo::default()
             .render_pass(self.render_pass)
             .framebuffer(self.framebuffer)
             .render_area(vk::Rect2D::default().extent(extent))
             .clear_values(&clear);
-        unsafe { self.device.cmd_begin_render_pass(self.command_buffer, &info, vk::SubpassContents::INLINE) };
+        // SAFETY: `render_pass_active` was false (checked above), so no pass is active on this buffer; `render_pass`/`framebuffer` are the frame's own valid handles and `cmd_buffer` is the recording frame buffer.
+        unsafe {
+            self.device.cmd_begin_render_pass(
+                self.command_buffer,
+                &info,
+                vk::SubpassContents::INLINE,
+            )
+        };
         self.render_pass_active.set(true);
     }
 
+    /// Records and submits a single one-time command buffer on `queue`.
+    ///
+    /// # Safety
+    ///
+    /// The `record` closure receives a freshly allocated primary command
+    /// buffer that is already begun and will be ended/submitted/freed by
+    /// this call. The caller must only record valid commands for `device`
+    /// into it, must not retain the buffer or any reference tied to it after
+    /// the closure returns, and must ensure no submission is in flight on
+    /// `command_pool` that would conflict with this allocation (the buffer
+    /// is freed only after `queue_wait_idle`).
     pub unsafe fn submit_one_time(
         &self,
         record: impl FnOnce(vk::CommandBuffer),
@@ -334,19 +384,24 @@ impl AshFrame<'_> {
             .command_pool(self.command_pool)
             .level(vk::CommandBufferLevel::PRIMARY)
             .command_buffer_count(1);
+        // SAFETY: `command_pool` is owned by this frame; the single freshly allocated buffer is begun, recorded, ended, submitted, waited on and freed within this function.
         let command_buffer = unsafe { self.device.allocate_command_buffers(&alloc)? }[0];
         let begin = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        // SAFETY: `command_buffer` was just allocated above from this frame's pool and is not yet in use; it is freed after `queue_wait_idle` below.
         unsafe { self.device.begin_command_buffer(command_buffer, &begin)? };
         record(command_buffer);
+        // SAFETY: `record` has finished recording into the freshly begun buffer; ending it here makes it submittable exactly once.
         unsafe { self.device.end_command_buffer(command_buffer)? };
         let buffers = [command_buffer];
         let submit = vk::SubmitInfo::default().command_buffers(&buffers);
+        // SAFETY: one-time buffer was just ended above; `queue_wait_idle` at the end guarantees completion before the buffer is freed back to the pool.
         unsafe {
             self.device
                 .queue_submit(*self.queue, &[submit], vk::Fence::null())?;
             self.device.queue_wait_idle(*self.queue)?;
-            self.device.free_command_buffers(self.command_pool, &buffers);
+            self.device
+                .free_command_buffers(self.command_pool, &buffers);
         }
         Ok(())
     }

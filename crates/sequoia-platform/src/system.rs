@@ -171,6 +171,14 @@ impl TrayIcon {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
+// Safety invariants for this module: every `HWND`/`HMENU`/icon handle is
+// created by this module and owned by exactly one Rust wrapper (`Tray`,
+// `Menu`) whose `Drop` destroys it once; tray state lives in thread-locals
+// on the UI thread that owns the hidden window; menu labels are
+// NUL-terminated UTF-16 buffers (`wide()`) that outlive each `AppendMenuW`
+// call. Window/subclass procedures only forward OS-supplied arguments to
+// the Win32 default proc. Each `unsafe` block repeats the relevant part of
+// this contract in a `// SAFETY:` comment.
 mod win32 {
     use std::cell::{Cell, RefCell};
     use std::mem::size_of;
@@ -224,6 +232,7 @@ mod win32 {
             }
             return LRESULT(0);
         }
+        // SAFETY: `hwnd`/`msg`/`wparam`/`lparam` are the window-procedure arguments supplied by the OS for this hidden tray window; passing them through is the documented default handling.
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
@@ -235,6 +244,7 @@ mod win32 {
         }) {
             return Ok(hwnd);
         }
+        // SAFETY: the whole block registers the tray window class (`RegisterClassW` on the stack `WNDCLASSW` below) and creates the hidden window on this thread before the `HWND` is stored/used; `class`/`wc` outlive the calls.
         unsafe {
             let instance = GetModuleHandleW(None).map_err(|_| os_error("GetModuleHandleW"))?;
             let class = w!("SequoiaTrayWindow");
@@ -297,8 +307,10 @@ mod win32 {
             data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
             data.uCallbackMessage = TRAY_MESSAGE;
             data.hIcon =
+                // SAFETY: `IDI_APPLICATION()` is a documented shared system icon handle; it is never destroyed by this code.
                 unsafe { LoadIconW(None, IDI_APPLICATION) }.map_err(|_| os_error("LoadIconW"))?;
             set_tip(&mut data, tooltip);
+            // SAFETY: `data` is fully initialized by `entry()` (cbSize set) plus `set_tip` before the call, and `hwnd`/`id` identify this `Tray`'s own icon.
             if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
                 return Err(os_error("Shell_NotifyIconW(NIM_ADD)"));
             }
@@ -309,6 +321,7 @@ mod win32 {
             let mut data = entry(self.hwnd, self.id);
             data.uFlags = NIF_TIP;
             set_tip(&mut data, tooltip);
+            // SAFETY: same `data` construction as NIM_ADD for this `Tray`'s existing icon (`hwnd`/`id` unchanged).
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
         }
 
@@ -325,6 +338,7 @@ mod win32 {
     impl Drop for Tray {
         fn drop(&mut self) {
             let data = entry(self.hwnd, self.id);
+            // SAFETY: `Drop` runs once for this `Tray`; `entry()` rebuilds the identifying fields (`hwnd`, `id`, cbSize) of the icon it added.
             unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
         }
     }
@@ -359,6 +373,7 @@ mod win32 {
             COMMANDS.with(|commands| commands.borrow_mut().push((wparam & 0xffff) as u16));
             return 0;
         }
+        // SAFETY: arguments are the subclass-procedure parameters forwarded by the OS for this window; chaining to the previous proc is the documented use.
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
@@ -374,20 +389,24 @@ mod win32 {
             match entry {
                 super::MenuEntry::Item { label, id } => {
                     let label = wide(label);
+                    // SAFETY: `menu` is an `HMENU` created by this module (`CreateMenu`/`CreatePopupMenu`); `label` is the NUL-terminated UTF-16 buffer from `wide()` and outlives the call.
                     unsafe {
                         AppendMenuW(menu, MF_STRING, usize::from(*id), PCWSTR(label.as_ptr()))
                     }
                     .map_err(|_| os_error("AppendMenuW"))?;
                 }
                 super::MenuEntry::Separator => {
+                    // SAFETY: `menu` is an `HMENU` created by this module; a separator carries no string pointer.
                     unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) }
                         .map_err(|_| os_error("AppendMenuW"))?;
                 }
                 super::MenuEntry::Submenu { label, entries } => {
                     let submenu =
+                        // SAFETY: creates a new popup menu owned by the caller; the handle is immediately wrapped and destroyed exactly once via `Menu::drop` or adopted by `MF_POPUP`.
                         unsafe { CreatePopupMenu() }.map_err(|_| os_error("CreatePopupMenu"))?;
                     append(submenu, entries)?;
                     let label = wide(label);
+                    // SAFETY: `submenu` was just created above and ownership transfers to `menu` on success; `label` is NUL-terminated (`wide()`) and outlives the call.
                     unsafe {
                         AppendMenuW(menu, MF_POPUP, submenu.0 as usize, PCWSTR(label.as_ptr()))
                     }
@@ -407,9 +426,12 @@ mod win32 {
             window: isize,
             entries: &[super::MenuEntry],
         ) -> Result<Self, SystemError> {
+            // SAFETY: creates a new menu bar owned by the returned `Menu`, whose `Drop` destroys it exactly once.
             let hmenu = unsafe { CreateMenu() }.map_err(|_| os_error("CreateMenu"))?;
             append(hmenu, entries)?;
+            // SAFETY: `window` is the live `HWND` the caller is attaching this menu to (from `WindowState`), and `hmenu` was created just above by this module.
             unsafe { SetMenu(HWND(window), hmenu) }.map_err(|_| os_error("SetMenu"))?;
+            // SAFETY: `menu_proc` is a valid `unsafe extern "system"` fn; subclass id 1 is used once for this window's menu so commands are received on the UI thread.
             let ok = unsafe { SetWindowSubclass(window, menu_proc, 1, 0) };
             if ok == 0 {
                 return Err(os_error("SetWindowSubclass"));
@@ -420,6 +442,7 @@ mod win32 {
 
     impl Drop for Menu {
         fn drop(&mut self) {
+            // SAFETY: `Drop` runs once and `hmenu` is owned by this `Menu` (created in `attach`); submenus were adopted via MF_POPUP, so the whole tree is destroyed once.
             let _ = unsafe { DestroyMenu(self.hmenu) };
         }
     }

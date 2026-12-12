@@ -241,6 +241,7 @@ impl AshRenderer {
         height: u32,
         options: AshOptions,
     ) -> Result<Self, AshError> {
+        // SAFETY: `surface` was created just above in `with_surface`'s caller path and is moved into `init`, which owns it (and picks the physical device from its instance) for the renderer's lifetime.
         unsafe { Self::init(surface, width, height, options) }
     }
 
@@ -555,6 +556,7 @@ impl AshRenderer {
 
     /// Blocks until the device is idle.
     pub fn wait_idle(&mut self) -> Result<(), AshError> {
+        // SAFETY: `Drop` runs before fields drop, so `device` is still live; waiting idle ensures no in-flight submission references the textures destroyed below.
         unsafe {
             self.device.device_wait_idle()?;
         }
@@ -572,6 +574,7 @@ impl AshRenderer {
     }
 
     fn recreate_swapchain(&mut self) -> Result<(), AshError> {
+        // SAFETY: `self.queue`/`self.device` are live handles from `init`; waiting makes the swapchain safe to destroy below.
         unsafe {
             self.device.queue_wait_idle(self.queue)?;
             self.destroy_swapchain();
@@ -579,6 +582,7 @@ impl AshRenderer {
         if self.viewport.0 == 0 || self.viewport.1 == 0 {
             return Ok(());
         }
+        // SAFETY: viewport dimensions are clamped to >= 1 at creation/resize; `init` created the surface/device this call uses.
         let state = unsafe { self.create_swapchain(self.viewport.0, self.viewport.1)? };
         self.swapchain = Some(state);
         Ok(())
@@ -898,6 +902,7 @@ impl AshRenderer {
             let _ = atlas.take_dirty();
             return Ok(());
         }
+        // SAFETY: the fresh texture is created and, on the error path, destroyed by this same block before being stored anywhere; `self.device` outlives it.
         let texture = unsafe {
             let texture = self.create_texture(width, height)?;
             if let Err(error) =
@@ -910,6 +915,7 @@ impl AshRenderer {
         };
         let _ = atlas.take_dirty();
         if let Some(old) = self.atlas_texture.take() {
+            // SAFETY: `old` was just taken out of its `Option`/map slot, so this renderer is the sole owner and destroys it exactly once while `self.device` is live.
             unsafe { self.destroy_texture(old) };
         }
         self.atlas_texture = Some(texture);
@@ -937,10 +943,12 @@ impl AshRenderer {
             }
             let Some((width, height, pixels)) = decode_image(&source) else {
                 if let Some(old) = self.images.remove(&key) {
+                    // SAFETY: `old.texture` was just removed from the image map, so this renderer is the sole owner and destroys it exactly once while `self.device` is live.
                     unsafe { self.destroy_texture(old.texture) };
                 }
                 continue;
             };
+            // SAFETY: the fresh texture is created and, on the error path, destroyed by this same block before being stored anywhere; `self.device` outlives it.
             let texture = unsafe {
                 let texture = self.create_texture(width, height)?;
                 if let Err(error) = self.upload_texture(&texture, &pixels, width, height) {
@@ -950,6 +958,7 @@ impl AshRenderer {
                 texture
             };
             if let Some(old) = self.images.remove(&key) {
+                // SAFETY: `old.texture` was just removed from the image map, so this renderer is the sole owner and destroys it exactly once while `self.device` is live.
                 unsafe { self.destroy_texture(old.texture) };
             }
             self.images.insert(
@@ -976,6 +985,7 @@ impl AshRenderer {
                 break;
             };
             if let Some(old) = self.images.remove(&key) {
+                // SAFETY: `old.texture` was just removed from the image map, so this renderer is the sole owner and destroys it exactly once while `self.device` is live.
                 unsafe { self.destroy_texture(old.texture) };
             }
         }
@@ -1014,6 +1024,7 @@ impl AshRenderer {
                     let height = ((size.height * scale).ceil() as u32).clamp(1, max.1);
                     let target_extent = vk::Extent2D { width, height };
                     let format = self.target_texture_format(format);
+                    // SAFETY: `target` (key/format/size) comes from scene planning over the current render list; the device created in `init` outlives the target.
                     let kept = unsafe {
                         self.ensure_render_target(
                             target,
@@ -1143,6 +1154,7 @@ impl AshRenderer {
             return surface_format;
         }
         let hdr = vk::Format::R16G16B16A16_SFLOAT;
+        // SAFETY: handle(s) are owned by this renderer (created in `init`/swapchain setup) and `self.device` outlives the call; the renderer only runs on the UI thread.
         let properties = unsafe {
             self.surface
                 .instance()
@@ -1460,6 +1472,7 @@ impl AshRenderer {
                 break;
             };
             if let Some(old) = self.render_targets.remove(&oldest) {
+                // SAFETY: `old` was just taken from the render-target cache, so it is destroyed exactly once while `self.device` is live.
                 unsafe {
                     self.destroy_render_target(old);
                 }
@@ -1633,6 +1646,7 @@ impl AshRenderer {
             if let Some(texture) = self.surface_textures.remove(&key) {
                 // The fence wait above guarantees no submitted frame still
                 // references a texture that is absent from the current jobs.
+                // SAFETY: `texture` was just removed from the render-target cache, so it is destroyed exactly once while `self.device` is live.
                 unsafe { self.destroy_render_target(texture) };
             }
         }
@@ -1659,6 +1673,7 @@ impl AshRenderer {
                 texture_reused = self.surface_textures.get(&key).is_some_and(|texture| {
                     texture.size == (content.width, content.height) && texture.format == format
                 });
+                // SAFETY: `key`/`content.width/height` come from surfaces collected from this frame's render list; the device outlives the created texture.
                 let texture = unsafe {
                     self.ensure_surface_texture(key, (content.width, content.height), format)?
                 };
@@ -1988,6 +2003,7 @@ impl AshRenderer {
             1.0
         };
 
+        // SAFETY: `in_flight` is this frame's own fence, signalled by the previous submit; waiting before reuse is the required synchronization.
         unsafe {
             self.device
                 .wait_for_fences(&[self.in_flight], true, u64::MAX)?;
@@ -2017,6 +2033,7 @@ impl AshRenderer {
         self.prepare_surface_scene()?;
         self.sync_images()?;
 
+        // SAFETY: the scene slices are borrowed for the duration of the call and match the host-buffer element types; the device/memory properties are this renderer's own.
         unsafe {
             self.quad_buffer.upload(
                 &self.device,
@@ -2050,6 +2067,7 @@ impl AshRenderer {
 
         let (image_index, _suboptimal) = {
             let state = self.swapchain.as_ref().expect("checked above");
+            // SAFETY: `state` is this renderer's live swapchain (present, checked above) and `image_available` is its own semaphore; the returned index is in range by Vulkan's contract.
             match unsafe {
                 self.swapchain_fn.acquire_next_image(
                     state.swapchain,
@@ -2067,10 +2085,12 @@ impl AshRenderer {
             }
         };
 
+        // SAFETY: `image_index` came from the `acquire_next_image` call above and `state` is the live swapchain, so recording into that image is valid.
         unsafe {
             self.record_frame(image_index, &passes)?;
         }
 
+        // SAFETY: the fence was waited on at the top of this frame (`wait_for_fences` above) and is reset only so the submit below can signal it.
         let submit_result = unsafe {
             self.device.reset_fences(&[self.in_flight])?;
             let wait_semaphores = [self.image_available];
@@ -2089,6 +2109,7 @@ impl AshRenderer {
             return Err(AshError::Vulkan(error));
         }
 
+        // SAFETY: handle(s) are owned by this renderer (created in `init`/swapchain setup) and `self.device` outlives the call; the renderer only runs on the UI thread.
         let present_result = unsafe {
             let state = self.swapchain.as_ref().expect("checked above");
             let swapchains = [state.swapchain];
@@ -2775,6 +2796,7 @@ impl AshRenderer {
 
 impl Drop for AshRenderer {
     fn drop(&mut self) {
+        // SAFETY: `Drop` runs before fields drop, so `device` is still live; waiting idle ensures no in-flight submission references the textures destroyed below.
         unsafe {
             let _ = self.device.device_wait_idle();
             if let Some(texture) = self.atlas_texture.take() {

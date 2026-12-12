@@ -37,6 +37,8 @@ ash = "0.38"
 naga = { workspace = true }
 
 [lints.rust]
+# `allow` here only covers the `surface_3d` example target, which builds its
+# own Vulkan pipeline; the library itself forbids unsafe (`src/lib.rs:1`).
 unsafe_code = "allow"
 missing_docs = "allow"
 unreachable_pub = "warn"
