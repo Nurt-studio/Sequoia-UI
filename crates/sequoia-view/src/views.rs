@@ -257,7 +257,13 @@ impl View for Unit {
         true
     }
     fn layout_style(&self) -> LayoutStyle {
-        LayoutStyle::default()
+        LayoutStyle::default().hit_testable(false)
+    }
+    /// An empty view must never become a hit target: in a `Stack`
+    /// it would otherwise swallow clicks meant for siblings below,
+    /// even when it renders nothing.
+    fn hit_testable(&self) -> bool {
+        false
     }
 }
 

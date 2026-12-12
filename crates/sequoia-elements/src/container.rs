@@ -549,6 +549,14 @@ impl View for Container {
     fn body(&self) -> impl View + 'static {
         Unit
     }
+    /// A plain container is not a hit target by itself (its children
+    /// still are): returning itself here would let an empty overlay
+    /// container swallow clicks meant for siblings beneath it in a
+    /// `Stack`. Interactive containers (click handlers, hover
+    /// tracking) remain targets.
+    fn hit_testable(&self) -> bool {
+        self.is_interactive() || self.hovered.is_some()
+    }
     fn clip_self(&self) -> bool {
         self.clip
     }
