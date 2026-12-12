@@ -175,7 +175,7 @@ sequoia-ui = <span class="str">"0.1.7"</span>`;
 	const cargoHtml = `cargo new my-app
 <span class="kw">cd</span> my-app
 cargo add sequoia-ui
-rustc --version   <span class="cm"># 1.88 or newer</span>
+rustc --version   <span class="cm"># 1.89 or newer</span>
 cargo run`;
 
 	const rustHtml = `<span class="kw">use</span> sequoia_ui::prelude::*;
@@ -609,7 +609,7 @@ cargo run -p sequoia-ui --example wgpu_surface`;
 
 		<div class="hero-meta">
 			<span class="meta-chip"><strong>v0.1.7</strong> current release</span>
-			<span class="meta-chip">Rust 1.88+</span>
+			<span class="meta-chip">Rust 1.89+</span>
 			<span class="meta-chip">Windows · macOS · Linux</span>
 			<span class="meta-chip">MIT licensed</span>
 		</div>
@@ -682,7 +682,7 @@ cargo run -p sequoia-ui --example wgpu_surface`;
 
 		<h3>Requirements</h3>
 		<ul class="check-list">
-			<li><strong>Rust 1.88</strong> or newer — check with <span class="inline-code">rustc --version</span>.</li>
+			<li><strong>Rust 1.89</strong> or newer — check with <span class="inline-code">rustc --version</span>.</li>
 			<li>A desktop platform supported by winit and wgpu: Windows, macOS or Linux.</li>
 			<li>A working GPU driver: DirectX 12 or Vulkan on Windows, Metal on macOS, Vulkan on Linux.</li>
 			<li>No web toolchain, JavaScript runtime or system web view.</li>

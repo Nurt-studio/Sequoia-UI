@@ -4,13 +4,22 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.97"
           components: rustfmt, clippy
       - name: Format
         run: cargo fmt --all -- --check
@@ -18,7 +27,31 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Workspace tests
         run: cargo test --workspace
+      - name: Docs doctests
+        run: cargo test -p sequoia-docs-verify --doc
       - name: Seq layout goldens
         run: cargo test -p sequoia-test --test seq_layout_golden
       - name: Seq lowering stack regression
         run: cargo test -p sequoia-test --test seq_stack
+
+  msrv:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.89"
+      - name: Check at MSRV
+        run: cargo check --workspace --all-targets
+
+  perf:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.97"
+      - name: Heavy dashboard virtualization (release-bench)
+        run: cargo test --profile release-bench -p sequoia-test --test scroll_heavy heavy_dashboard_virtualization_speedup -- --nocapture

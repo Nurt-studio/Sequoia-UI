@@ -35,7 +35,7 @@ in the comments of the source tree.
 
 ## Prerequisites
 
-- Rust 1.88 or newer.
+- Rust 1.89 or newer.
 - A platform supported by `winit` and `wgpu` with a working GPU driver.
 - No web toolchain is required.
 

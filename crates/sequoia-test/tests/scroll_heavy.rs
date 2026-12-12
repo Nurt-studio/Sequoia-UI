@@ -253,10 +253,16 @@ fn bench_full() -> f64 {
         avg / 16.6667 * 100.0 / cpus,
     );
 
-    assert!(
-        avg < 250.0,
-        "pathological max-load regression: avg={avg:.3}ms (was ~60-100ms)"
-    );
+    // Absolute wall-clock thresholds are meaningless in a debug build
+    // (layout alone measured ~340 ms there vs ~24 ms optimized), so this
+    // regression gate only applies to optimized profiles. CI runs it under
+    // `--profile release-bench` in a dedicated job.
+    if !cfg!(debug_assertions) {
+        assert!(
+            avg < 250.0,
+            "pathological max-load regression: avg={avg:.3}ms (was ~60-100ms)"
+        );
+    }
     avg
 }
 

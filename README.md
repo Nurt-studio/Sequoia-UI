@@ -89,7 +89,7 @@ sequoia-ui = "0.1.7"
 platform, views, widgets, layout, styling, rendering, animation, and async.
 You do not need to clone this repository or add the internal crates by hand.
 
-Requires Rust 1.88 or newer.
+Requires Rust 1.89 or newer.
 
 ## Quick start
 

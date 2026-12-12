@@ -1,0 +1,7 @@
+# Pin the toolchain so a new stable release cannot silently break the
+# fmt/clippy gates (see AUDIT-2026-12-12.md, P0-3). MSRV (1.89) is verified
+# by a dedicated CI job; this file pins the development toolchain.
+[toolchain]
+channel = "1.97"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

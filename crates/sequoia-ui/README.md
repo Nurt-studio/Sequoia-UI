@@ -42,7 +42,7 @@ directly on the GPU with `wgpu`.
 sequoia-ui = "0.1.7"
 ```
 
-Requires Rust 1.88 or newer.
+Requires Rust 1.89 or newer.
 
 ## Quick start
 

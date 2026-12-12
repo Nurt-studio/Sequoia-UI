@@ -87,7 +87,7 @@
 			<p>
 				Depth attachments for cached Ash surfaces, live UI scaling, self-only hit testing,
 				styled documents in TextArea, global constants and top-level styles in .seq, and a
-				drag-and-drop task board example. Requires Rust 1.88 or newer.
+				drag-and-drop task board example. Requires Rust 1.89 or newer.
 			</p>
 			<a
 				href="/"

@@ -5,7 +5,7 @@ crate, `sequoia-ui`, which re-exports the whole framework.
 
 ## Requirements
 
-- Rust 1.88 or newer.
+- Rust 1.89 or newer.
 - A desktop platform supported by `winit` and `wgpu` (Windows, macOS, or
   Linux).
 - A working GPU driver with a supported backend: DirectX 12 or Vulkan on
