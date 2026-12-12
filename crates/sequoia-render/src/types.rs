@@ -96,6 +96,15 @@ pub(crate) struct FormatPipelines {
     pub(crate) gradient: wgpu::RenderPipeline,
 }
 
+/// Borrows a lazily created pipeline, reporting [`RenderError::Pipeline`]
+/// instead of panicking when it has not been created yet.
+pub(crate) fn required_pipeline<'p>(
+    pipeline: &'p Option<wgpu::RenderPipeline>,
+    name: &'static str,
+) -> Result<&'p wgpu::RenderPipeline, RenderError> {
+    pipeline.as_ref().ok_or(RenderError::Pipeline(name))
+}
+
 /// Image-bind-group key marking a texture that comes from an offscreen target.
 pub(crate) const TARGET_KEY_BIT: u64 = 1 << 63;
 
@@ -946,6 +955,12 @@ pub enum RenderError {
     Device(wgpu::RequestDeviceError),
     Surface,
     ShaderCompile(String),
+    /// A lazily created render pipeline was needed but not created yet.
+    /// The `&'static str` names the missing pipeline for diagnostics.
+    Pipeline(&'static str),
+    /// An internal renderer invariant was violated (a bug, not a GPU
+    /// failure); the `&'static str` names the invariant.
+    Internal(&'static str),
     /// An error reported by an alternative (non-wgpu) backend.
     Backend(String),
 }
@@ -958,6 +973,8 @@ impl std::fmt::Display for RenderError {
             Self::Device(e) => write!(f, "device creation failed: {e}"),
             Self::Surface => write!(f, "surface state error"),
             Self::ShaderCompile(e) => write!(f, "shader compilation failed: {e}"),
+            Self::Pipeline(name) => write!(f, "render pipeline unavailable: {name}"),
+            Self::Internal(what) => write!(f, "internal invariant violated: {what}"),
             Self::Backend(e) => write!(f, "backend error: {e}"),
         }
     }
@@ -985,6 +1002,15 @@ pub struct Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_pipeline_reports_missing_pipeline_instead_of_panicking() {
+        let missing: Option<wgpu::RenderPipeline> = None;
+        let error = required_pipeline(&missing, "blit pipeline")
+            .expect_err("a missing pipeline must be an error, not a panic");
+        assert!(matches!(error, RenderError::Pipeline("blit pipeline")));
+        assert!(error.to_string().contains("blit pipeline"));
+    }
 
     #[test]
     fn default_budget_stays_within_total() {

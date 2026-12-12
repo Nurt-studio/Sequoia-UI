@@ -230,7 +230,15 @@ impl GpuRenderer {
                 }
             }
         }
-        let pipelines = self.pipelines_for_format(format);
+        let pipelines = match self.pipelines_for_format(format) {
+            Ok(pipelines) => pipelines,
+            Err(error) => {
+                // An unavailable pipeline skips this target pass instead of
+                // panicking the render thread (see RenderError::Pipeline).
+                log::warn!("sequoia-render: skipping target pass ({error})");
+                return false;
+            }
+        };
 
         if !Self::ensure_capacity(
             &self.device,

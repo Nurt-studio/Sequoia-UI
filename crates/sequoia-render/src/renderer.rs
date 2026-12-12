@@ -1571,17 +1571,26 @@ impl GpuRenderer {
     /// The window format reuses the renderer's main pipelines. Other formats
     /// get a lazily built set, so HDR targets only pay for the pipelines they
     /// actually use.
-    pub(crate) fn pipelines_for_format(&mut self, format: wgpu::TextureFormat) -> FormatPipelines {
+    pub(crate) fn pipelines_for_format(
+        &mut self,
+        format: wgpu::TextureFormat,
+    ) -> Result<FormatPipelines, RenderError> {
         if format == self.render_format {
             self.ensure_blit_pipeline();
             self.ensure_gradient_pipeline();
-            return FormatPipelines {
+            return Ok(FormatPipelines {
                 quad: self.quad_pipeline.clone(),
                 quad_opaque: self.quad_pipeline_opaque.clone(),
                 glyph: self.glyph_pipeline.clone(),
-                blit: self.blit_pipeline.clone().expect("blit pipeline"),
-                gradient: self.gradient_pipeline.clone().expect("gradient pipeline"),
-            };
+                blit: self
+                    .blit_pipeline
+                    .clone()
+                    .ok_or(RenderError::Pipeline("blit pipeline"))?,
+                gradient: self
+                    .gradient_pipeline
+                    .clone()
+                    .ok_or(RenderError::Pipeline("gradient pipeline"))?,
+            });
         }
         if !self.target_pipelines.contains_key(&format) {
             let blend = premultiplied_blend();
@@ -1625,7 +1634,7 @@ impl GpuRenderer {
         self.target_pipelines
             .get(&format)
             .cloned()
-            .expect("target pipelines")
+            .ok_or(RenderError::Pipeline("target pipelines"))
     }
 
     fn ensure_blit_pipeline(&mut self) {
@@ -1695,42 +1704,21 @@ impl GpuRenderer {
         }
     }
 
-    fn ensure_scene_pipelines(
-        &mut self,
-        list: &RenderList,
-        surfaces: &[SurfaceDraw],
-        use_offscreen: bool,
-    ) {
-        let opacity = list.has_opacity_groups();
-        let mut needs_blit = opacity;
-        let mut needs_gradient = opacity;
-        for item in list.items() {
-            match item {
-                sequoia_core::RenderItem::Image(_) | sequoia_core::RenderItem::Blit { .. } => {
-                    needs_blit = true;
-                }
-                sequoia_core::RenderItem::Gradient(_) => needs_gradient = true,
-                _ => {}
-            }
-        }
-        if needs_blit || !surfaces.is_empty() {
-            self.ensure_blit_pipeline();
-        }
-        if !surfaces.is_empty() {
-            self.ensure_surface_blit_pipeline();
-        }
-        if needs_gradient || !surfaces.is_empty() {
-            self.ensure_gradient_pipeline();
-        }
-        if list.has_backdrops() || list.has_filters() || opacity {
-            self.ensure_backdrop_pipelines();
-        }
-        // The backdrop and filter paths also blit their intermediate texture to
-        // the swapchain through the present pipeline, so it is needed whenever
-        // either of them may composite.
-        if use_offscreen || list.has_backdrops() || list.has_filters() {
-            self.ensure_present_pipeline();
-        }
+    /// Creates every lazily built pipeline up front.
+    ///
+    /// The previous conditional version scanned the render list to decide
+    /// which pipelines a frame might need; a mismatch between that scan and
+    /// a recording path turned a missing pipeline into a panic mid-frame.
+    /// Pipeline creation is a one-time cost per renderer (the `ensure_*`
+    /// helpers are no-ops afterwards), so frame recording can rely on
+    /// [`required_pipeline`] never failing in practice: if it ever does,
+    /// the frame is reported as [`RenderError::Pipeline`] instead.
+    fn ensure_scene_pipelines(&mut self) {
+        self.ensure_blit_pipeline();
+        self.ensure_surface_blit_pipeline();
+        self.ensure_gradient_pipeline();
+        self.ensure_backdrop_pipelines();
+        self.ensure_present_pipeline();
     }
 
     /// Builds the pipeline for one shader, blend mode, and target format.
@@ -1967,7 +1955,7 @@ impl GpuRenderer {
             && !has_filters
             && !list.has_opacity_groups()
             && damage.is_some_and(|regions| !regions.is_empty());
-        self.ensure_scene_pipelines(list, surfaces, use_offscreen);
+        self.ensure_scene_pipelines();
         if use_offscreen {
             if self.ensure_frame_target(fb) {
                 self.frame_target_valid = false;
@@ -2426,7 +2414,9 @@ impl GpuRenderer {
                 image_keys.clear();
                 gradients.clear();
                 let draws = build_opacity_draws(
-                    opacity_plan.as_ref().expect("opacity plan"),
+                    opacity_plan
+                        .as_ref()
+                        .ok_or(RenderError::Internal("opacity plan"))?,
                     list.items(),
                     list.item_clips(),
                     list.item_transforms(),
@@ -3223,11 +3213,10 @@ impl GpuRenderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(
-                    self.surface_blit_pipeline
-                        .as_ref()
-                        .expect("surface blit pipeline"),
-                );
+                pass.set_pipeline(required_pipeline(
+                    &self.surface_blit_pipeline,
+                    "surface blit pipeline",
+                )?);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.blit_buf.slice(..));
                 for (i, key) in blit_keys.iter().enumerate() {
@@ -3282,8 +3271,11 @@ impl GpuRenderer {
                                     &self.quad_pipeline,
                                     &self.quad_pipeline_opaque,
                                     &self.glyph_pipeline,
-                                    self.blit_pipeline.as_ref().expect("blit pipeline"),
-                                    self.gradient_pipeline.as_ref().expect("gradient pipeline"),
+                                    required_pipeline(&self.blit_pipeline, "blit pipeline")?,
+                                    required_pipeline(
+                                        &self.gradient_pipeline,
+                                        "gradient pipeline",
+                                    )?,
                                     &self.bind_group,
                                     self.atlas_tex.as_ref().map(|(_, bg)| bg),
                                     self.image_atlas.as_ref().map(|atlas| &atlas.bind_group),
@@ -3310,10 +3302,14 @@ impl GpuRenderer {
                                     self.backdrop_tex.as_ref(),
                                 ) {
                                     Self::draw_backdrop_marker_at(
-                                        self.backdrop_pipeline.as_ref().expect("backdrop pipeline"),
-                                        self.backdrop_blur_pipeline
-                                            .as_ref()
-                                            .expect("backdrop blur pipeline"),
+                                        required_pipeline(
+                                            &self.backdrop_pipeline,
+                                            "backdrop pipeline",
+                                        )?,
+                                        required_pipeline(
+                                            &self.backdrop_blur_pipeline,
+                                            "backdrop blur pipeline",
+                                        )?,
                                         &self.bind_group,
                                         bufs,
                                         origin,
@@ -3364,16 +3360,23 @@ impl GpuRenderer {
                             {
                                 let filter_blur = backdrop_insts[idx as usize].params[0];
                                 Self::draw_filter_at(
-                                    self.backdrop_pipeline.as_ref().expect("backdrop pipeline"),
-                                    self.backdrop_blur_pipeline
-                                        .as_ref()
-                                        .expect("backdrop blur pipeline"),
+                                    required_pipeline(
+                                        &self.backdrop_pipeline,
+                                        "backdrop pipeline",
+                                    )?,
+                                    required_pipeline(
+                                        &self.backdrop_blur_pipeline,
+                                        "backdrop blur pipeline",
+                                    )?,
                                     &self.bind_group,
                                     &self.quad_pipeline,
                                     &self.quad_pipeline_opaque,
                                     &self.glyph_pipeline,
-                                    self.blit_pipeline.as_ref().expect("blit pipeline"),
-                                    self.gradient_pipeline.as_ref().expect("gradient pipeline"),
+                                    required_pipeline(&self.blit_pipeline, "blit pipeline")?,
+                                    required_pipeline(
+                                        &self.gradient_pipeline,
+                                        "gradient pipeline",
+                                    )?,
                                     self.atlas_tex.as_ref().map(|(_, bg)| bg),
                                     self.image_atlas.as_ref().map(|atlas| &atlas.bind_group),
                                     bufs,
@@ -3446,8 +3449,11 @@ impl GpuRenderer {
                                     &self.quad_pipeline,
                                     &self.quad_pipeline_opaque,
                                     &self.glyph_pipeline,
-                                    self.blit_pipeline.as_ref().expect("blit pipeline"),
-                                    self.gradient_pipeline.as_ref().expect("gradient pipeline"),
+                                    required_pipeline(&self.blit_pipeline, "blit pipeline")?,
+                                    required_pipeline(
+                                        &self.gradient_pipeline,
+                                        "gradient pipeline",
+                                    )?,
                                     &self.bind_group,
                                     self.atlas_tex.as_ref().map(|(_, bg)| bg),
                                     self.image_atlas.as_ref().map(|atlas| &atlas.bind_group),
@@ -3502,8 +3508,8 @@ impl GpuRenderer {
                         &self.quad_pipeline,
                         &self.quad_pipeline_opaque,
                         &self.glyph_pipeline,
-                        self.blit_pipeline.as_ref().expect("blit pipeline"),
-                        self.gradient_pipeline.as_ref().expect("gradient pipeline"),
+                        required_pipeline(&self.blit_pipeline, "blit pipeline")?,
+                        required_pipeline(&self.gradient_pipeline, "gradient pipeline")?,
                         &self.bind_group,
                         self.atlas_tex.as_ref().map(|(_, bg)| bg),
                         self.image_atlas.as_ref().map(|atlas| &atlas.bind_group),
@@ -3531,10 +3537,11 @@ impl GpuRenderer {
                         self.backdrop_tex.as_ref(),
                     ) {
                         Self::draw_backdrop_marker_at(
-                            self.backdrop_pipeline.as_ref().expect("backdrop pipeline"),
-                            self.backdrop_blur_pipeline
-                                .as_ref()
-                                .expect("backdrop blur pipeline"),
+                            required_pipeline(&self.backdrop_pipeline, "backdrop pipeline")?,
+                            required_pipeline(
+                                &self.backdrop_blur_pipeline,
+                                "backdrop blur pipeline",
+                            )?,
                             &self.bind_group,
                             bufs,
                             origin,
@@ -3582,7 +3589,7 @@ impl GpuRenderer {
                     &self.queue,
                     &mut self.present_buf,
                     &mut self.present_cap,
-                    self.present_pipeline.as_ref().expect("present pipeline"),
+                    required_pipeline(&self.present_pipeline, "present pipeline")?,
                     &self.bind_group,
                     bufs,
                     self.clear_color,
@@ -3617,9 +3624,9 @@ impl GpuRenderer {
                 quad_pipeline: &self.quad_pipeline,
                 quad_pipeline_opaque: &self.quad_pipeline_opaque,
                 glyph_pipeline: &self.glyph_pipeline,
-                blit_pipeline: self.blit_pipeline.as_ref().expect("blit pipeline"),
-                gradient_pipeline: self.gradient_pipeline.as_ref().expect("gradient pipeline"),
-                backdrop_pipeline: self.backdrop_pipeline.as_ref().expect("backdrop pipeline"),
+                blit_pipeline: required_pipeline(&self.blit_pipeline, "blit pipeline")?,
+                gradient_pipeline: required_pipeline(&self.gradient_pipeline, "gradient pipeline")?,
+                backdrop_pipeline: required_pipeline(&self.backdrop_pipeline, "backdrop pipeline")?,
                 bind_group: &self.bind_group,
                 atlas_bg: self.atlas_tex.as_ref().map(|(_, bg)| bg),
                 image_atlas_bg: self.image_atlas.as_ref().map(|atlas| &atlas.bind_group),
@@ -3665,8 +3672,8 @@ impl GpuRenderer {
                         &$this.quad_pipeline,
                         &$this.quad_pipeline_opaque,
                         &$this.glyph_pipeline,
-                        $this.blit_pipeline.as_ref().expect("blit pipeline"),
-                        $this.gradient_pipeline.as_ref().expect("gradient pipeline"),
+                        required_pipeline(&$this.blit_pipeline, "blit pipeline")?,
+                        required_pipeline(&$this.gradient_pipeline, "gradient pipeline")?,
                         &$this.bind_group,
                         $this.atlas_tex.as_ref().map(|(_, bg)| bg),
                         $this.image_atlas.as_ref().map(|atlas| &atlas.bind_group),
@@ -3750,11 +3757,10 @@ impl GpuRenderer {
                     } = &job.content
                     {
                         let entry = &self.surface_tex[&job.binding.key];
-                        pass.set_pipeline(
-                            self.surface_blit_pipeline
-                                .as_ref()
-                                .expect("surface blit pipeline"),
-                        );
+                        pass.set_pipeline(required_pipeline(
+                            &self.surface_blit_pipeline,
+                            "surface blit pipeline",
+                        )?);
                         pass.set_bind_group(0, &self.bind_group, &[]);
                         pass.set_bind_group(1, &entry.bind_group, &[]);
                         pass.set_vertex_buffer(0, self.blit_buf.slice(..));
@@ -3861,11 +3867,10 @@ impl GpuRenderer {
                     multiview_mask: None,
                 });
                 if !blit_quads.is_empty() {
-                    pass.set_pipeline(
-                        self.surface_blit_pipeline
-                            .as_ref()
-                            .expect("surface blit pipeline"),
-                    );
+                    pass.set_pipeline(required_pipeline(
+                        &self.surface_blit_pipeline,
+                        "surface blit pipeline",
+                    )?);
                     pass.set_bind_group(0, &self.bind_group, &[]);
                     pass.set_vertex_buffer(0, self.blit_buf.slice(..));
                     for (i, key) in blit_keys.iter().enumerate() {
@@ -3902,7 +3907,10 @@ impl GpuRenderer {
                             if image_draws.is_empty() {
                                 continue;
                             }
-                            pass.set_pipeline(self.blit_pipeline.as_ref().expect("blit pipeline"));
+                            pass.set_pipeline(required_pipeline(
+                                &self.blit_pipeline,
+                                "blit pipeline",
+                            )?);
                             pass.set_bind_group(0, &self.bind_group, &[]);
                             pass.set_vertex_buffer(0, self.image_buf.slice(..));
                             let image_atlas_bg =
@@ -3947,9 +3955,10 @@ impl GpuRenderer {
                             }
                         }
                         GuiRun::Gradients(start, len) => {
-                            pass.set_pipeline(
-                                self.gradient_pipeline.as_ref().expect("gradient pipeline"),
-                            );
+                            pass.set_pipeline(required_pipeline(
+                                &self.gradient_pipeline,
+                                "gradient pipeline",
+                            )?);
                             pass.set_bind_group(0, &self.bind_group, &[]);
                             pass.set_vertex_buffer(0, self.gradient_buf.slice(..));
                             pass.draw(0..4, start..start + len);
@@ -4006,13 +4015,13 @@ impl GpuRenderer {
                 .frame_target
                 .as_ref()
                 .map(|t| &t.bg)
-                .expect("frame target");
+                .ok_or(RenderError::Internal("frame target"))?;
             Self::present_frame_target(
                 &self.device,
                 &self.queue,
                 &mut self.present_buf,
                 &mut self.present_cap,
-                self.present_pipeline.as_ref().expect("present pipeline"),
+                required_pipeline(&self.present_pipeline, "present pipeline")?,
                 &self.bind_group,
                 frame_bg,
                 clear_color,
