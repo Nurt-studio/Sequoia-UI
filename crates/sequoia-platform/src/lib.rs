@@ -1594,7 +1594,10 @@ struct WindowState {
     window: Arc<Window>,
     rt: Runtime,
     a11y: accesskit_winit::Adapter,
-    menu: Option<system::NativeMenu>,
+    /// Owns the native menu bar: dropping it destroys the Win32 `HMENU`
+    /// (see `system::win32::Menu::drop`), so this field is intentionally
+    /// never read.
+    _menu: Option<system::NativeMenu>,
     gpu: WindowRenderer,
     text: TextSystem,
     cursor: Point,
@@ -2534,7 +2537,7 @@ impl PlatformApp {
             window,
             rt,
             a11y,
-            menu,
+            _menu: menu,
             gpu,
             text,
             cursor: Point::ZERO,

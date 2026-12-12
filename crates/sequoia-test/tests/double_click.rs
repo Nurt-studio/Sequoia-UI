@@ -10,15 +10,13 @@ fn second_quick_press_synthesizes_double_click() {
     let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let seen2 = seen.clone();
 
-    let canvas = Canvas::new().on_pointer(move |_pos, event, _ctx| {
-        match event {
-            PointerEvent::Down { .. } => seen2.borrow_mut().push("down".into()),
-            PointerEvent::DoubleClick { count, .. } => {
-                seen2.borrow_mut().push(format!("double:{count}"))
-            }
-            PointerEvent::Up { .. } => seen2.borrow_mut().push("up".into()),
-            _ => {}
+    let canvas = Canvas::new().on_pointer(move |_pos, event, _ctx| match event {
+        PointerEvent::Down { .. } => seen2.borrow_mut().push("down".into()),
+        PointerEvent::DoubleClick { count, .. } => {
+            seen2.borrow_mut().push(format!("double:{count}"))
         }
+        PointerEvent::Up { .. } => seen2.borrow_mut().push("up".into()),
+        _ => {}
     });
 
     let h = Harness::new(canvas);
@@ -32,10 +30,7 @@ fn second_quick_press_synthesizes_double_click() {
     // Second quick click at the same spot: Down, then DoubleClick.
     h.pointer_down(30.0, 40.0);
     h.pointer_up(30.0, 40.0);
-    assert_eq!(
-        *seen.borrow(),
-        vec!["down", "up", "down", "double:2", "up"]
-    );
+    assert_eq!(*seen.borrow(), vec!["down", "up", "down", "double:2", "up"]);
 }
 
 #[test]

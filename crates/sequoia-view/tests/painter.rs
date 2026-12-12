@@ -725,13 +725,7 @@ fn text_wrapped_measures_and_draws() {
             );
             assert_eq!(g.measure_wrapped("", 14.0, 100.0), (0.0, 0.0));
 
-            let used = g.text_wrapped(
-                sentence,
-                Point::new(0.0, 0.0),
-                14.0,
-                60.0,
-                Color::RED,
-            );
+            let used = g.text_wrapped(sentence, Point::new(0.0, 0.0), 14.0, 60.0, Color::RED);
             assert!((used - narrow_h).abs() < 0.01, "used {used} vs {narrow_h}");
 
             let shaped = g.shape_wrapped(sentence, 14.0, 60.0);

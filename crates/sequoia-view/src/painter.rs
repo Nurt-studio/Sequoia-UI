@@ -409,7 +409,7 @@ impl<'a, 'b> Painter<'a, 'b> {
             text,
             shaped_size.max(0.0),
             FontWeight::NORMAL,
-            (max_width.max(0.0) * k) as f32,
+            max_width.max(0.0) * k,
             WrapMode::Word,
         )
     }

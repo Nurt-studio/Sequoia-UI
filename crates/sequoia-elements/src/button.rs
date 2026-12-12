@@ -483,9 +483,7 @@ impl Button {
             Some(source) => Icon::svg(icon.name.clone(), source.clone()),
             None => Icon::new(icon.name.clone()),
         };
-        let mut v = base
-            .size(icon.px.max(1.0))
-            .hit_testable(false);
+        let mut v = base.size(icon.px.max(1.0)).hit_testable(false);
         if let Some(c) = icon.color.or(tint) {
             v = v.color(c);
         }

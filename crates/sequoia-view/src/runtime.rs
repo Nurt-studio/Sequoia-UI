@@ -17,8 +17,8 @@ use sequoia_core::{
     WindowId,
 };
 use sequoia_input::{
-    CursorIcon, Event, EventPhase, ImeEvent, Key, KeyEvent, Modifiers, PenTool, PointerButton,
-    PointerEvent, DOUBLE_CLICK_MAX_DISTANCE, DOUBLE_CLICK_MAX_INTERVAL_MS,
+    CursorIcon, DOUBLE_CLICK_MAX_DISTANCE, DOUBLE_CLICK_MAX_INTERVAL_MS, Event, EventPhase,
+    ImeEvent, Key, KeyEvent, Modifiers, PenTool, PointerButton, PointerEvent,
 };
 use sequoia_layout::{
     Align, Axis, ContainerStyle, Direction, Dock, DockStyle, FlexItem, GridPlacement, GridStyle,
@@ -2158,18 +2158,18 @@ impl Runtime {
                 self.inner.interact.set(st);
             }
         }
-        if click_count >= 2 {
-            if let Some(t) = target {
-                let ev = Event::Pointer(PointerEvent::DoubleClick {
-                    button,
-                    pos,
-                    modifiers: mods,
-                    count: click_count,
-                });
-                self.dispatch_chain(t, &ev, pos, text);
-                if let Event::Pointer(pe) = &ev {
-                    self.forward_surface_pointer(t, pe);
-                }
+        if click_count >= 2
+            && let Some(t) = target
+        {
+            let ev = Event::Pointer(PointerEvent::DoubleClick {
+                button,
+                pos,
+                modifiers: mods,
+                count: click_count,
+            });
+            self.dispatch_chain(t, &ev, pos, text);
+            if let Event::Pointer(pe) = &ev {
+                self.forward_surface_pointer(t, pe);
             }
         }
         self.request_redraw();
@@ -3377,10 +3377,7 @@ impl Runtime {
 
     /// Focuses `el` when its view asked for autofocus on mount.
     fn apply_autofocus(&self, el: ElementId) {
-        if self
-            .view_rc(el)
-            .is_some_and(|v| v.autofocus_erased())
-        {
+        if self.view_rc(el).is_some_and(|v| v.autofocus_erased()) {
             self.set_focus(Some(el));
         }
     }

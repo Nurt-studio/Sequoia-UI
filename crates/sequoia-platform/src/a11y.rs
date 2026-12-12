@@ -168,7 +168,7 @@ mod tests {
         }
     }
 
-    fn find<'a>(update: &'a TreeUpdate, id: NodeId) -> &'a Node {
+    fn find(update: &TreeUpdate, id: NodeId) -> &Node {
         &update
             .nodes
             .iter()

@@ -242,10 +242,10 @@ impl View for Icon {
         };
         let px = self.px();
 
-        if let Some(source) = &self.svg_source {
-            if assets.icon(&self.name).is_none() {
-                let _ = assets.register_icon(self.name.clone(), source);
-            }
+        if let Some(source) = &self.svg_source
+            && assets.icon(&self.name).is_none()
+        {
+            let _ = assets.register_icon(self.name.clone(), source);
         }
         let raster_px = ((px * ctx.text.scale_factor()).round() as u32).max(1);
         let Ok(sprite) = assets.rasterize_icon(&self.name, raster_px) else {
