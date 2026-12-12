@@ -6,7 +6,7 @@ use sequoia_core::{
     BrushStroke, Color, Fill, GradientKind, GradientStops, ImageSampling, ImageSource, Pixels,
     Point, Rect, Shadow, Size, SpanMask, StrokeSpace, TargetFormat, Transform, Vec2,
 };
-use sequoia_text::{FontWeight, ShapedText, WrapMode};
+use sequoia_text::{FontStyle, FontWeight, LineHeight, ShapedText, WrapMode};
 
 use crate::paint_draw::crisp_axis_line;
 use crate::view::PaintCtx;
@@ -459,6 +459,53 @@ impl<'a, 'b> Painter<'a, 'b> {
             WrapMode::Word,
             color,
         );
+        height
+    }
+
+    /// Draws `text` word-wrapped to `max_width` with explicit font
+    /// weight, letter spacing, family, italic style and line-height
+    /// factor. Returns the height used.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_wrapped_styled(
+        &mut self,
+        text: &str,
+        top_left: Point,
+        size: f32,
+        max_width: f32,
+        color: Color,
+        weight: FontWeight,
+        spacing: f32,
+        family: Option<&str>,
+        italic: bool,
+        line_height: f32,
+    ) -> f32 {
+        if text.is_empty() || !(size > 0.0) || color.a <= 0.0 {
+            return 0.0;
+        }
+        let k = self.unit_scale();
+        if k <= 0.0 {
+            return 0.0;
+        }
+        let ascent_local = self.ctx.text_metrics(size * k).ascent / k;
+        let baseline = Point::new(top_left.x, top_left.y + ascent_local);
+        let g = self.to_global_point(baseline);
+        let shaped = self.ctx.text.shape_wrapped_styled_spaced_lh(
+            text,
+            size * k,
+            weight,
+            max_width.max(0.0) * k,
+            WrapMode::Word,
+            spacing,
+            family,
+            if italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            LineHeight::Factor(line_height.clamp(0.1, 10.0)),
+        );
+        let height = shaped.height() / k;
+        self.ctx.text.draw(&shaped, (g.x, g.y), color, self.ctx.list);
         height
     }
 
