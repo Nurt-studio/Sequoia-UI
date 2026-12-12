@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ use sequoia_view::{
     AnyView, CullCtx, FrameOutcome, Runtime, Stats as RuntimeStats, SurfaceDraw, View,
 };
 
+mod a11y;
 mod cli;
 mod clipboard;
 mod dock_layout;
@@ -30,12 +31,13 @@ mod native_dialog;
 mod recent;
 mod settings;
 mod single_instance;
+mod system;
 mod window;
 
 pub use cli::{CliArgs, help_text};
 pub use clipboard::OsClipboard;
 pub use dock_layout::DockLayoutStore;
-pub use executor::{Executor, JobId, JobWake};
+pub use executor::{Executor, JobId};
 pub use native_dialog::{FileFilter, MessageKind, NativeFileDialog, native_message};
 pub use recent::RecentFiles;
 pub use sequoia_async::{AsyncState, Emitter, Resource, ScopedTask, TaskHandle, TaskId};
@@ -43,6 +45,7 @@ pub use sequoia_core::WindowId;
 pub use sequoia_hotkey::{Error as HotkeyError, GlobalHotkeys, HotkeyId};
 pub use settings::{Settings, SettingsError};
 pub use single_instance::SingleInstance;
+pub use system::{SystemError, TrayIcon, notify};
 pub use window::{ResizeDirection, WindowSettings, WindowSpec, Windows};
 
 pub use sequoia_assets::AssetRegistry as Assets;
@@ -56,7 +59,7 @@ pub use sequoia_render_ash::{
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{
     CursorGrabMode, Fullscreen, Icon, ResizeDirection as WinitResizeDirection, Window,
@@ -71,6 +74,22 @@ pub enum AppError {
     Window(String),
 
     Gpu(String),
+}
+
+/// Event delivered to the winit loop from another thread or the OS.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum UserEvent {
+    /// Wakes the loop for finished async jobs or global hotkeys.
+    Wake,
+    /// An accessibility request from the OS adapter.
+    Accessibility(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for UserEvent {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Accessibility(event)
+    }
 }
 
 impl std::fmt::Display for AppError {
@@ -412,6 +431,126 @@ pub fn not_editing(editing: sequoia_reactive::Signal<bool>) -> Rc<dyn Fn() -> bo
     Rc::new(move || !editing.get_untracked())
 }
 
+/// One command in a native menu.
+#[derive(Clone)]
+pub enum NativeMenuItem {
+    /// Clickable command with its handler.
+    Action {
+        /// Visible text.
+        label: String,
+        /// Handler invoked on the UI thread.
+        action: Rc<dyn Fn()>,
+    },
+    /// Horizontal separator line.
+    Separator,
+    /// Nested submenu.
+    Submenu {
+        /// Visible text.
+        label: String,
+        /// Entries inside the submenu.
+        items: Vec<NativeMenuItem>,
+    },
+}
+
+/// One top-level entry of a native menu bar.
+#[derive(Clone)]
+pub struct NativeMenu {
+    label: String,
+    items: Vec<NativeMenuItem>,
+}
+
+impl NativeMenu {
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            items: Vec::new(),
+        }
+    }
+
+    pub fn item(mut self, label: impl Into<String>, action: impl Fn() + 'static) -> Self {
+        self.items.push(NativeMenuItem::Action {
+            label: label.into(),
+            action: Rc::new(action),
+        });
+        self
+    }
+
+    pub fn separator(mut self) -> Self {
+        self.items.push(NativeMenuItem::Separator);
+        self
+    }
+
+    pub fn submenu(mut self, menu: NativeMenu) -> Self {
+        self.items.push(NativeMenuItem::Submenu {
+            label: menu.label,
+            items: menu.items,
+        });
+        self
+    }
+}
+
+/// Native OS menu bar (Windows).
+///
+/// It is attached to every window the app creates. On platforms without
+/// native menu support it is ignored with a log warning.
+#[derive(Clone, Default)]
+pub struct NativeMenuBar {
+    menus: Vec<NativeMenu>,
+}
+
+impl NativeMenuBar {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn menu(mut self, menu: NativeMenu) -> Self {
+        self.menus.push(menu);
+        self
+    }
+
+    fn flatten(
+        &self,
+        next_id: &mut u16,
+        actions: &mut HashMap<u16, Rc<dyn Fn()>>,
+    ) -> Vec<system::MenuEntry> {
+        fn flatten_items(
+            items: &[NativeMenuItem],
+            next_id: &mut u16,
+            actions: &mut HashMap<u16, Rc<dyn Fn()>>,
+        ) -> Vec<system::MenuEntry> {
+            items
+                .iter()
+                .map(|item| match item {
+                    NativeMenuItem::Action { label, action } => {
+                        let id = *next_id;
+                        *next_id = next_id.wrapping_add(1).max(1);
+                        actions.insert(id, action.clone());
+                        system::MenuEntry::Item {
+                            label: label.clone(),
+                            id,
+                        }
+                    }
+                    NativeMenuItem::Separator => system::MenuEntry::Separator,
+                    NativeMenuItem::Submenu {
+                        label,
+                        items: nested,
+                    } => system::MenuEntry::Submenu {
+                        label: label.clone(),
+                        entries: flatten_items(nested, next_id, actions),
+                    },
+                })
+                .collect()
+        }
+        self.menus
+            .iter()
+            .map(|menu| system::MenuEntry::Submenu {
+                label: menu.label.clone(),
+                entries: flatten_items(&menu.items, next_id, actions),
+            })
+            .collect()
+    }
+}
+
 /// Plain-key accelerators must not fire while a text input has focus.
 ///
 /// Modified shortcuts (Ctrl/Alt/Super) still pass through, so commands like
@@ -546,12 +685,16 @@ pub struct FrameMetrics {
 pub struct App {
     windows: Vec<WindowSpec>,
     theme: Theme,
+    follow_system_theme: bool,
+    direction: sequoia_view::Direction,
     backend: RenderBackend,
     redraw_mode: RedrawMode,
     assets: AssetRegistry,
     worker_threads: usize,
     accelerators: Vec<Accelerator>,
     global_hotkeys: Vec<(Key, Modifiers, Rc<dyn Fn()>)>,
+    tray: Option<(String, Rc<dyn Fn()>)>,
+    native_menu: Option<NativeMenuBar>,
     shaders: Vec<(String, String)>,
     shader_watch: Option<std::path::PathBuf>,
     bench_frames: Option<u32>,
@@ -565,12 +708,16 @@ impl Default for App {
         Self {
             windows: vec![WindowSpec::untitled()],
             theme: Theme::dark(),
+            follow_system_theme: false,
+            direction: sequoia_view::Direction::Ltr,
             backend: RenderBackend::default(),
             redraw_mode: RedrawMode::OnDemand,
             assets: AssetRegistry::with_builtin_icons(),
             worker_threads: executor::default_threads(),
             accelerators: Vec::new(),
             global_hotkeys: Vec::new(),
+            tray: None,
+            native_menu: None,
             shaders: sequoia_shader::BUILTINS
                 .iter()
                 .map(|(name, wgsl)| ((*name).to_string(), (*wgsl).to_string()))
@@ -615,6 +762,27 @@ impl App {
 
     pub fn theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
+        self
+    }
+
+    /// Follows the operating system's light/dark preference.
+    ///
+    /// The window theme is read when each window is created and updated live
+    /// when the OS reports a change, so the app repaints in the matching
+    /// theme. An explicit [`App::theme`] is still used as the starting value
+    /// until the OS reports its own.
+    pub fn follow_system_theme(mut self) -> Self {
+        self.follow_system_theme = true;
+        self
+    }
+
+    /// Sets the base layout direction for every window.
+    ///
+    /// `Rtl` mirrors horizontal layout: children flow from the right edge and
+    /// start/end padding swaps sides. Individual subtrees can override it with
+    /// their own `.direction(..)`.
+    pub fn direction(mut self, direction: sequoia_view::Direction) -> Self {
+        self.direction = direction;
         self
     }
 
@@ -823,6 +991,25 @@ impl App {
 
     pub fn on_close_request(mut self, f: impl Fn() -> bool + 'static) -> Self {
         self.primary_mut().on_close_request = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    /// Adds a notification-area icon; left clicks call `on_click`.
+    ///
+    /// The callback runs on the UI thread while the event loop is spinning,
+    /// so it may update signals like any other event handler. Platforms
+    /// without a notification area ignore the request with a log warning.
+    pub fn tray_icon(mut self, tooltip: impl Into<String>, on_click: impl Fn() + 'static) -> Self {
+        self.tray = Some((tooltip.into(), Rc::new(on_click)));
+        self
+    }
+
+    /// Adds a native OS menu bar to every window.
+    ///
+    /// Menu commands run on the UI thread. Platforms without native menus
+    /// ignore the bar with a log warning.
+    pub fn menu_bar(mut self, menu: NativeMenuBar) -> Self {
+        self.native_menu = Some(menu);
         self
     }
 
@@ -1064,7 +1251,7 @@ impl App {
         } else {
             None
         };
-        let event_loop = EventLoop::<JobWake>::with_user_event()
+        let event_loop = EventLoop::<UserEvent>::with_user_event()
             .build()
             .map_err(|e| AppError::EventLoop(e.to_string()))?;
 
@@ -1077,6 +1264,7 @@ impl App {
         // Jobs and global hotkeys both need to wake the loop out of `Wait`,
         // so they get their own handles to the same proxy.
         let proxy = event_loop.create_proxy();
+        let app_proxy = proxy.clone();
         let executor = Executor::new(Some(proxy.clone()), self.worker_threads);
 
         let env = Environment::new();
@@ -1097,7 +1285,7 @@ impl App {
             None
         } else {
             match GlobalHotkeys::with_waker(move || {
-                let _ = proxy.send_event(JobWake);
+                let _ = proxy.send_event(UserEvent::Wake);
             }) {
                 Ok(mut mgr) => {
                     for (key, mods, action) in self.global_hotkeys {
@@ -1119,8 +1307,25 @@ impl App {
         let bench = self
             .bench_frames
             .map(|frames| Rc::new(RefCell::new(Bench::new(frames))));
+        let tray = self
+            .tray
+            .and_then(|(tooltip, on_click)| match TrayIcon::new(&tooltip) {
+                Ok(tray) => Some(tray.on_click(move || on_click())),
+                Err(e) => {
+                    log::warn!("sequoia-platform: tray icon unavailable ({e})");
+                    None
+                }
+            });
+        let mut menu_actions = HashMap::new();
+        let mut next_menu_id = 1u16;
+        let menu_entries = self
+            .native_menu
+            .as_ref()
+            .map(|bar| bar.flatten(&mut next_menu_id, &mut menu_actions));
         let mut handler = PlatformApp {
             theme: self.theme,
+            follow_system_theme: self.follow_system_theme,
+            direction: self.direction,
             backend,
             bench: bench.clone(),
             hooks: self.hooks,
@@ -1130,9 +1335,13 @@ impl App {
             accelerators: self.accelerators,
             global_hotkeys,
             global_actions,
+            tray,
+            menu_entries,
+            menu_actions,
             env,
             windows,
             executor,
+            proxy: app_proxy,
             initial,
             live: HashMap::new(),
             shared_gpu: None,
@@ -1384,6 +1593,8 @@ struct WindowState {
     id: WindowId,
     window: Arc<Window>,
     rt: Runtime,
+    a11y: accesskit_winit::Adapter,
+    menu: Option<system::NativeMenu>,
     gpu: WindowRenderer,
     text: TextSystem,
     cursor: Point,
@@ -1605,6 +1816,7 @@ impl WindowState {
         sync_cursor(&self.window, &mut self.last_cursor, &self.rt);
         sync_ime_allowed(&self.window, &mut self.ime_allowed, &self.rt);
         sync_ime_cursor(&self.window, self.scale, &self.rt);
+        self.sync_accessibility();
 
         if let Some(f) = &self.hooks.end {
             f();
@@ -1613,6 +1825,54 @@ impl WindowState {
         if self.gate.borrow_mut().end_paint(superseded) {
             self.window.request_redraw();
         }
+    }
+
+    /// Pushes the current accessibility tree to the OS adapter.
+    ///
+    /// Runs only while a screen reader is active: `update_if_active` skips
+    /// the tree walk otherwise, so an inactive adapter costs one check.
+    fn sync_accessibility(&mut self) {
+        let size = self.window.inner_size();
+        let bounds = Rect::from_xywh(
+            0.0,
+            0.0,
+            size.width as f32 / self.scale,
+            size.height as f32 / self.scale,
+        );
+        let scale = self.scale;
+        self.a11y.update_if_active(|| {
+            let nodes = self.rt.accessibility_tree();
+            let focused = self.rt.focused_element();
+            a11y::tree_update(&nodes, focused, bounds, scale, &|el| self.rt.rect_of(el))
+        });
+    }
+
+    /// Applies an accessibility action requested by the OS adapter.
+    fn accessibility_action(&mut self, request: &accesskit::ActionRequest) {
+        let element = a11y::element_of(request.target);
+        if !self.rt.is_alive(element) {
+            return;
+        }
+        match request.action {
+            accesskit::Action::Focus => self.rt.set_focus(Some(element)),
+            accesskit::Action::Blur => self.rt.set_focus(None),
+            accesskit::Action::Click => {
+                let Some(rect) = self.rt.rect_of(element) else {
+                    return;
+                };
+                let pos = Point::new(
+                    rect.origin.x + rect.size.width / 2.0,
+                    rect.origin.y + rect.size.height / 2.0,
+                );
+                self.rt.pointer_move(pos, &mut self.text);
+                self.rt
+                    .pointer_down(pos, PointerButton::Left, Modifiers::NONE, &mut self.text);
+                self.rt
+                    .pointer_up(pos, PointerButton::Left, Modifiers::NONE, &mut self.text);
+            }
+            _ => return,
+        }
+        self.request_redraw();
     }
 }
 
@@ -1845,6 +2105,8 @@ fn note_frame(gap_ms: f64, tick_ms: f64, layout_ms: f64, paint_ms: f64, render_m
 
 struct PlatformApp {
     theme: Theme,
+    follow_system_theme: bool,
+    direction: sequoia_view::Direction,
     backend: RenderBackend,
     redraw_mode: RedrawMode,
     assets: AssetRegistry,
@@ -1855,11 +2117,19 @@ struct PlatformApp {
 
     global_actions: HashMap<HotkeyId, Rc<dyn Fn()>>,
 
+    tray: Option<TrayIcon>,
+
+    menu_entries: Option<Vec<system::MenuEntry>>,
+
+    menu_actions: HashMap<u16, Rc<dyn Fn()>>,
+
     env: Environment,
 
     windows: Windows,
 
     executor: Executor,
+
+    proxy: EventLoopProxy<UserEvent>,
 
     initial: Vec<WindowId>,
 
@@ -2017,9 +2287,35 @@ impl PlatformApp {
             )
         };
 
+        if self.follow_system_theme
+            && let Some(theme) = window.theme()
+        {
+            self.theme = system_theme(theme);
+            self.env.provide(self.theme);
+        }
+
         // Enabled per focus: platforms otherwise route every key through the
         // IME, which breaks plain-key accelerators in non-text widgets.
         window.set_ime_allowed(false);
+
+        // The accessibility adapter must exist before the window is shown for
+        // the first time; the window is created hidden and shown after the
+        // first frame.
+        let a11y = {
+            let _trace = StartupTrace::new("create_window.accessibility");
+            accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.proxy.clone())
+        };
+
+        let menu = self.menu_entries.as_ref().and_then(|entries| {
+            let hwnd = window_hwnd(&window)?;
+            match system::NativeMenu::attach(hwnd, entries.clone()) {
+                Ok(menu) => Some(menu),
+                Err(e) => {
+                    log::warn!("sequoia-platform: native menu unavailable ({e})");
+                    None
+                }
+            }
+        });
 
         // The app theme is independent of the desktop theme: a dark UI on a
         // light desktop otherwise gets a white title bar, border and resize
@@ -2038,7 +2334,8 @@ impl PlatformApp {
         let size = window.inner_size();
         let mut options = GpuOptions::with_backend(self.backend.wgpu_backend())
             .present_mode(s.present_mode)
-            .power_preference(s.power_preference);
+            .power_preference(s.power_preference)
+            .transparent(s.transparent);
         if let Some(format) = s.surface_format {
             options = options.surface_format(format);
         }
@@ -2055,6 +2352,7 @@ impl PlatformApp {
                 preferred_format: None,
                 validation: std::env::var_os("SEQUOIA_VULKAN_VALIDATION").is_some(),
                 clear_color: window_clear_color(self.theme, s.transparent),
+                transparent: s.transparent,
             };
             let renderer =
                 AshRenderer::with_options(window.clone(), size.width, size.height, ash_options)
@@ -2215,6 +2513,7 @@ impl PlatformApp {
         }
         rt.set_window_id(id);
         rt.set_root_fill(true);
+        rt.set_direction(self.direction);
         rt.set_environment(self.env.clone());
         if let Some(root) = spec.root.clone() {
             let _trace = StartupTrace::new("create_window.mount");
@@ -2234,6 +2533,8 @@ impl PlatformApp {
             id,
             window,
             rt,
+            a11y,
+            menu,
             gpu,
             text,
             cursor: Point::ZERO,
@@ -2667,7 +2968,7 @@ mod key_map_tests {
     }
 }
 
-impl ApplicationHandler<JobWake> for PlatformApp {
+impl ApplicationHandler<UserEvent> for PlatformApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         for id in std::mem::take(&mut self.initial) {
             if self.id_map.contains_key(&id) {
@@ -2694,6 +2995,10 @@ impl ApplicationHandler<JobWake> for PlatformApp {
         }
         if is_input_event(&event) {
             self.last_input = Some(wid);
+        }
+
+        if let Some(ws) = self.live.get_mut(&wid) {
+            ws.a11y.process_event(&ws.window, &event);
         }
 
         let redraw_mode = self.redraw_mode;
@@ -2889,6 +3194,20 @@ impl ApplicationHandler<JobWake> for PlatformApp {
                     ws.request_redraw();
                 }
 
+                WindowEvent::ThemeChanged(theme) => {
+                    if self.follow_system_theme {
+                        let next = system_theme(theme);
+                        if self.theme != next {
+                            self.theme = next;
+                            self.env.provide(next);
+                            ws.gpu
+                                .set_clear_color(window_clear_color(next, ws.settings.transparent));
+                            ws.rt.mark_full_damage();
+                            ws.request_redraw();
+                        }
+                    }
+                }
+
                 WindowEvent::CursorLeft { .. } => {
                     ws.rt.pointer_cancel(&mut ws.text);
                 }
@@ -2967,6 +3286,22 @@ impl ApplicationHandler<JobWake> for PlatformApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.drain_requests(event_loop);
         self.poll_shader_watch();
+
+        if let Some(tray) = &self.tray {
+            tray.poll();
+        }
+
+        let commands = system::drain_menu_commands();
+        if !commands.is_empty() {
+            for id in commands {
+                if let Some(action) = self.menu_actions.get(&id) {
+                    action();
+                }
+            }
+            for ws in self.live.values() {
+                ws.gate.borrow_mut().request();
+            }
+        }
 
         if let Some(mgr) = self.global_hotkeys.as_ref() {
             let fired = mgr.drain();
@@ -3060,14 +3395,32 @@ impl ApplicationHandler<JobWake> for PlatformApp {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: JobWake) {
-        if self.executor.drain() == 0 {
-            return;
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Wake => {
+                if self.executor.drain() == 0 {
+                    return;
+                }
+                for ws in self.live.values() {
+                    ws.gate.borrow_mut().request();
+                }
+                self.update_control_flow(event_loop);
+            }
+            UserEvent::Accessibility(event) => {
+                let Some(ws) = self.live.get_mut(&event.window_id) else {
+                    return;
+                };
+                match event.window_event {
+                    accesskit_winit::WindowEvent::ActionRequested(request) => {
+                        ws.accessibility_action(&request);
+                    }
+                    accesskit_winit::WindowEvent::InitialTreeRequested
+                    | accesskit_winit::WindowEvent::AccessibilityDeactivated => {}
+                }
+                ws.sync_accessibility();
+                ws.request_redraw();
+            }
         }
-        for ws in self.live.values() {
-            ws.gate.borrow_mut().request();
-        }
-        self.update_control_flow(event_loop);
     }
 }
 
@@ -3115,12 +3468,37 @@ fn window_frame_theme(background: Color) -> winit::window::Theme {
     }
 }
 
-fn window_clear_color(theme: Theme, transparent: bool) -> Color {
-    let mut color = theme.background;
-    if transparent {
-        color.a = 0.0;
+/// Maps the desktop's light/dark preference to the app theme.
+fn system_theme(theme: winit::window::Theme) -> Theme {
+    match theme {
+        winit::window::Theme::Light => Theme::light(),
+        winit::window::Theme::Dark => Theme::dark(),
     }
-    color
+}
+
+/// Native window handle used by OS integration (menu bars).
+#[cfg(windows)]
+fn window_hwnd(window: &Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_hwnd(_window: &Window) -> Option<isize> {
+    None
+}
+
+fn window_clear_color(theme: Theme, transparent: bool) -> Color {
+    if transparent {
+        // The swapchain composites with premultiplied alpha, so the clear
+        // colour must be fully transparent black: any leftover colour with a
+        // zero alpha would still tint the window where nothing is painted.
+        return Color::TRANSPARENT;
+    }
+    theme.background
 }
 
 fn pacing_control_flow(deadline: Option<Instant>) -> ControlFlow {
@@ -3738,7 +4116,11 @@ mod tests {
     fn window_clear_color_follows_theme() {
         let theme = Theme::dark();
         assert_eq!(window_clear_color(theme, false), theme.background);
-        assert_eq!(window_clear_color(theme, true).a, 0.0);
+        assert_eq!(
+            window_clear_color(theme, true),
+            Color::TRANSPARENT,
+            "premultiplied compositing needs transparent black, not a zero-alpha theme color"
+        );
     }
 
     #[test]

@@ -12,6 +12,8 @@ use sequoia_reactive::Signal;
 use sequoia_view::{ElementId, Runtime};
 use winit::event_loop::EventLoopProxy;
 
+use crate::UserEvent;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct JobId(u64);
 
@@ -34,9 +36,6 @@ impl From<TaskId> for JobId {
         Self(id.get())
     }
 }
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct JobWake;
 
 enum JobMsg {
     Done(u64, Box<dyn Any + Send>),
@@ -74,11 +73,11 @@ struct Inner {
 
     next_id: Cell<u64>,
 
-    proxy: Option<EventLoopProxy<JobWake>>,
+    proxy: Option<EventLoopProxy<UserEvent>>,
 }
 
 impl Executor {
-    pub(crate) fn new(proxy: Option<EventLoopProxy<JobWake>>, threads: usize) -> Self {
+    pub(crate) fn new(proxy: Option<EventLoopProxy<UserEvent>>, threads: usize) -> Self {
         let (results_tx, results_rx) = channel::<JobMsg>();
         let (stream_tx, stream_rx) = channel::<StreamMsgAny>();
         Self {
@@ -125,7 +124,7 @@ impl Executor {
             let _ = tx.send(msg);
 
             if let Some(proxy) = &proxy {
-                let _ = proxy.send_event(JobWake);
+                let _ = proxy.send_event(UserEvent::Wake);
             }
         }));
         JobId(id)
@@ -220,7 +219,7 @@ impl Executor {
             };
             let _ = tx.send(msg);
             if let Some(proxy) = &proxy {
-                let _ = proxy.send_event(JobWake);
+                let _ = proxy.send_event(UserEvent::Wake);
             }
         }));
         JobId(id)
@@ -296,7 +295,7 @@ impl Executor {
         let proxy = self.inner.proxy.clone();
         let wake_done = move || {
             if let Some(proxy) = &proxy {
-                let _ = proxy.send_event(JobWake);
+                let _ = proxy.send_event(UserEvent::Wake);
             }
         };
         let emitter = Emitter::new(
@@ -306,7 +305,7 @@ impl Executor {
                 let proxy = self.inner.proxy.clone();
                 move || {
                     if let Some(proxy) = &proxy {
-                        let _ = proxy.send_event(JobWake);
+                        let _ = proxy.send_event(UserEvent::Wake);
                     }
                 }
             }),
