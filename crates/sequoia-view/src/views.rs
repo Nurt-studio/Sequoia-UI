@@ -2,8 +2,8 @@ use std::cell::RefCell;
 
 use sequoia_core::{Color, Constraints, Edges, Length, Rect, Size};
 use sequoia_layout::{
-    Align, Axis, ContainerStyle, GridFlow, GridPlacement, GridStyle, Indents, Inset, Justify,
-    LayoutCtx, LayoutStyle, MasonryStyle, Overflow, Position, Track, WrapStyle,
+    Align, Axis, ContainerStyle, Direction, GridFlow, GridPlacement, GridStyle, Indents, Inset,
+    Justify, LayoutCtx, LayoutStyle, MasonryStyle, Overflow, Position, Track, WrapStyle,
 };
 use sequoia_style::{BoxStyle, TextStyle};
 use sequoia_text::{
@@ -973,7 +973,10 @@ impl View for Text {
         let weight = self.weight.unwrap_or_default();
         let color = self.color.unwrap_or(theme.text);
         let content = self.cached_content();
-        let pad = self.style.padding;
+        let mut pad = self.style.padding;
+        if ctx.direction().is_rtl() {
+            std::mem::swap(&mut pad.left, &mut pad.right);
+        }
 
         let content_rect = Rect::from_xywh(
             ctx.rect.left() + pad.left,
@@ -981,7 +984,7 @@ impl View for Text {
             (ctx.rect.size.width - pad.horizontal_sum()).max(0.0),
             (ctx.rect.size.height - pad.vertical_sum()).max(0.0),
         );
-        let x = content_rect.left();
+        let mut x = content_rect.left();
 
         let family = self.family.as_deref();
         let fstyle = self.font_style;
@@ -1156,6 +1159,11 @@ impl View for Text {
         } else {
             block_top + shaped.first_baseline()
         };
+        if ctx.direction().is_rtl() {
+            // Start-aligned text follows the writing direction: in RTL the
+            // start edge is the right one.
+            x = (content_rect.right() - shaped.width()).max(content_rect.left());
+        }
         ctx.draw_shaped(&shaped, (x, y), color);
         self.paint_decoration(ctx, &shown, x, y, size, weight, color);
     }
@@ -1399,6 +1407,56 @@ impl View for Margined {
     }
     fn hit_testable(&self) -> bool {
         false
+    }
+}
+
+/// Wraps a subtree and sets its layout direction.
+#[derive(Clone)]
+pub struct Directional {
+    child: AnyView,
+    direction: Direction,
+}
+
+impl Directional {
+    pub fn new<V: View + 'static>(child: V, direction: Direction) -> Self {
+        Self {
+            child: AnyView::new(child),
+            direction,
+        }
+    }
+
+    /// Lays the subtree out left-to-right.
+    pub fn ltr<V: View + 'static>(child: V) -> Self {
+        Self::new(child, Direction::Ltr)
+    }
+
+    /// Lays the subtree out right-to-left (mirrored).
+    pub fn rtl<V: View + 'static>(child: V) -> Self {
+        Self::new(child, Direction::Rtl)
+    }
+
+    pub fn direction(mut self, direction: Direction) -> Self {
+        self.direction = direction;
+        self
+    }
+}
+
+impl View for Directional {
+    fn body(&self) -> impl View + 'static {
+        Unit
+    }
+
+    fn children_override(&self) -> Option<Vec<AnyView>> {
+        Some(vec![self.child.clone()])
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        LayoutStyle {
+            width: Length::Fit,
+            height: Length::Fit,
+            direction: Some(self.direction),
+            ..LayoutStyle::default()
+        }
     }
 }
 
@@ -1766,6 +1824,17 @@ macro_rules! impl_flex_container {
             pub fn align_self_value(mut self, align: Align) -> Self {
                 self.0.style = self.0.style.align_self_value(align);
                 self
+            }
+
+            /// Sets the layout direction for this container and its children.
+            pub fn direction(mut self, direction: Direction) -> Self {
+                self.0.style = self.0.style.direction(direction);
+                self
+            }
+
+            /// Mirrors this container for right-to-left layouts.
+            pub fn rtl(self) -> Self {
+                self.direction(Direction::Rtl)
             }
 
             pub fn aspect_ratio(mut self, ratio: Option<f32>) -> Self {
@@ -2205,6 +2274,17 @@ impl Stack {
         Self::default()
     }
 
+    /// Sets the layout direction for this stack and its children.
+    pub fn direction(mut self, direction: Direction) -> Self {
+        self.style = self.style.direction(direction);
+        self
+    }
+
+    /// Mirrors this stack for right-to-left layouts.
+    pub fn rtl(self) -> Self {
+        self.direction(Direction::Rtl)
+    }
+
     fn stack_axis(len: Length, measured: f32, start: f32, extent: f32) -> (f32, f32) {
         if len.is_fill() && extent.is_finite() {
             return (extent.max(0.0), start);
@@ -2614,6 +2694,17 @@ impl Grid {
         }
     }
 
+    /// Sets the layout direction for this grid and its children.
+    pub fn direction(mut self, direction: Direction) -> Self {
+        self.style = self.style.direction(direction);
+        self
+    }
+
+    /// Mirrors this grid for right-to-left layouts.
+    pub fn rtl(self) -> Self {
+        self.direction(Direction::Rtl)
+    }
+
     pub fn child<V: View + 'static>(mut self, child: V) -> Self {
         self.children.push(AnyView::new(child));
         self.placements.push(GridPlacement::AUTO);
@@ -3001,6 +3092,17 @@ impl Wrap {
     pub fn axis(mut self, axis: Axis) -> Self {
         self.wrap = self.wrap.axis(axis);
         self
+    }
+
+    /// Sets the layout direction for this wrap container and its children.
+    pub fn direction(mut self, direction: Direction) -> Self {
+        self.style = self.style.direction(direction);
+        self
+    }
+
+    /// Mirrors this wrap container for right-to-left layouts.
+    pub fn rtl(self) -> Self {
+        self.direction(Direction::Rtl)
     }
 
     pub fn child<V: View + 'static>(mut self, child: V) -> Self {
