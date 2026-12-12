@@ -1491,7 +1491,7 @@ impl GpuRenderer {
 
         let kinds = shader_texture_kinds(wgsl);
         if let Err(message) = self.shader_caps().limits.check_textures(kinds.len()) {
-            return Err(RenderError::ShaderCompile(message));
+            return Err(RenderError::ShaderCompile(message.to_string()));
         }
 
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);

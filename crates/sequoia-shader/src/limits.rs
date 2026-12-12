@@ -7,6 +7,44 @@
 
 use sequoia_shader_wgsl::{ABI_VERSION, MAX_UNIFORM_BYTES};
 
+/// A shader payload exceeded a [`ShaderLimits`] bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LimitError {
+    /// Uniform payload larger than the limit.
+    Uniforms {
+        /// Declared payload size in bytes.
+        bytes: usize,
+        /// Limit in bytes.
+        limit: usize,
+    },
+    /// More textures declared than the limit allows.
+    Textures {
+        /// Declared texture count.
+        count: usize,
+        /// Limit.
+        limit: usize,
+    },
+}
+
+impl std::fmt::Display for LimitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Uniforms { bytes, limit } => {
+                write!(f, "shader uniforms use {bytes} B, the limit is {limit} B")
+            }
+            Self::Textures { count, limit } => {
+                write!(
+                    f,
+                    "a shader may declare at most {limit} textures, got {count}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for LimitError {}
+
 /// Upper bounds every registered shader is checked against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShaderLimits {
@@ -34,12 +72,12 @@ impl ShaderLimits {
     ///
     /// Returns a description when `bytes` exceeds
     /// [`ShaderLimits::max_uniform_bytes`].
-    pub fn check_uniforms(&self, bytes: usize) -> Result<(), String> {
+    pub fn check_uniforms(&self, bytes: usize) -> Result<(), LimitError> {
         if bytes > self.max_uniform_bytes {
-            return Err(format!(
-                "shader uniforms use {bytes} B, the limit is {} B",
-                self.max_uniform_bytes
-            ));
+            return Err(LimitError::Uniforms {
+                bytes,
+                limit: self.max_uniform_bytes,
+            });
         }
         Ok(())
     }
@@ -50,12 +88,12 @@ impl ShaderLimits {
     ///
     /// Returns a description when `count` exceeds
     /// [`ShaderLimits::max_textures`].
-    pub fn check_textures(&self, count: usize) -> Result<(), String> {
+    pub fn check_textures(&self, count: usize) -> Result<(), LimitError> {
         if count > self.max_textures {
-            return Err(format!(
-                "a shader may declare at most {} textures, got {count}",
-                self.max_textures
-            ));
+            return Err(LimitError::Textures {
+                count,
+                limit: self.max_textures,
+            });
         }
         Ok(())
     }
@@ -93,11 +131,16 @@ mod tests {
         assert!(limits.check_uniforms(257).is_err());
         assert!(limits.check_textures(6).is_ok());
         assert!(limits.check_textures(7).is_err());
-        assert!(
-            limits
-                .check_textures(7)
-                .unwrap_err()
-                .contains("at most 6 textures")
+        assert_eq!(
+            limits.check_textures(7).unwrap_err(),
+            LimitError::Textures { count: 7, limit: 6 }
+        );
+        assert_eq!(
+            limits.check_uniforms(257).unwrap_err(),
+            LimitError::Uniforms {
+                bytes: 257,
+                limit: 256
+            }
         );
     }
 

@@ -2485,7 +2485,7 @@ impl PlatformApp {
 
         {
             let info = gpu.adapter_info();
-            eprintln!(
+            log::info!(
                 "sequoia-platform: GPU `{}` (wgpu {:?}, present {})",
                 info.name,
                 info.backend,
@@ -2682,7 +2682,7 @@ impl PlatformApp {
                         if let Err(e) = ws.window.drag_resize_window(direction) {
                             log::warn!("sequoia-platform: window resize failed: {e}");
                         } else {
-                            eprintln!("drag_resize_window started");
+                            log::debug!("sequoia-platform: drag_resize_window started");
                         }
                     }
                 }

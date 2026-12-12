@@ -6030,7 +6030,7 @@ fn seq_fire(
     let (rt, bb, n) = seq_target(file, line, b, name)?;
     Ok(Rc::new(move || {
         if let Err(e) = rt.call(&bb, &n, const_args.clone()) {
-            eprintln!("seq: {e}");
+            log::error!("seq: host callback failed: {e}");
         }
     }))
 }
@@ -6047,7 +6047,7 @@ fn seq_fire_live(
     Ok(Rc::new(move || {
         let v = live.current();
         if let Err(e) = rt.call(&bb, &n, vec![v]) {
-            eprintln!("seq: {e}");
+            log::error!("seq: host callback failed: {e}");
         }
     }))
 }
@@ -6061,7 +6061,7 @@ fn seq_fire_pt(
     let (rt, bb, n) = seq_target(file, line, b, name)?;
     Ok(Rc::new(move |x, y| {
         if let Err(e) = rt.call(&bb, &n, vec![Value::Float(x), Value::Float(y)]) {
-            eprintln!("seq: {e}");
+            log::error!("seq: host callback failed: {e}");
         }
     }))
 }
@@ -6075,7 +6075,7 @@ fn seq_fire_name(
     let (rt, bb, n) = seq_target(file, line, b, name)?;
     Ok(Rc::new(move |_x, _y, hit: String| {
         if let Err(e) = rt.call(&bb, &n, vec![Value::Str(Rc::new(hit))]) {
-            eprintln!("seq: {e}");
+            log::error!("seq: host callback failed: {e}");
         }
     }))
 }
@@ -6093,7 +6093,7 @@ fn seq_fire_pt_named(
             &n,
             vec![Value::Float(x), Value::Float(y), Value::Str(Rc::new(hit))],
         ) {
-            eprintln!("seq: {e}");
+            log::error!("seq: host callback failed: {e}");
         }
     }))
 }
@@ -6111,7 +6111,7 @@ fn seq_fire_wheel(
             &n,
             vec![Value::Float(x), Value::Float(y), Value::Float(d)],
         ) {
-            eprintln!("seq: {e}");
+            log::error!("seq: host callback failed: {e}");
         }
     }))
 }
