@@ -1,8 +1,21 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 
+/// Single-instance guard backed by an OS file lock (`File::try_lock`,
+/// stable since Rust 1.89 — also the workspace MSRV floor).
+///
+/// The previous implementation used `create_new` + delete-on-drop, which
+/// left a stale lock file behind after a crash and blocked every later
+/// launch. An OS lock is released by the kernel when the holding process
+/// exits (or the handle closes), so a leftover file is harmless: the next
+/// acquirer simply locks it again.
 pub struct SingleInstance {
     path: PathBuf,
+    // Held for the guard's lifetime; dropping it releases the OS lock.
+    // Declared before `path` so it drops first on teardown paths that do
+    // not run `Drop::drop` (the explicit `Drop` below also removes the
+    // file while the lock is held, then this field closes).
+    _file: File,
 }
 
 impl SingleInstance {
@@ -22,10 +35,15 @@ impl SingleInstance {
 
     pub fn acquire(app_id: &str) -> Result<Self, ()> {
         let path = Self::lock_path(app_id);
-        match File::create_new(&path) {
-            Ok(_) => Ok(Self { path }),
-            Err(_) => Err(()),
-        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|_| ())?;
+        file.try_lock().map_err(|_| ())?;
+        Ok(Self { path, _file: file })
     }
 
     pub fn path(&self) -> &PathBuf {
@@ -57,6 +75,18 @@ mod tests {
             SingleInstance::acquire(&id).is_ok(),
             "po drop blokada wolna"
         );
+    }
+
+    #[test]
+    fn leftover_lock_file_from_a_crashed_process_does_not_block() {
+        let id = format!("test-stale-{}", std::process::id());
+        let path = SingleInstance::lock_path_for(&id);
+        // Simulate a crashed predecessor: the file exists but nobody holds
+        // the lock (the old create_new implementation failed forever here).
+        std::fs::write(&path, []).expect("create leftover lock file");
+        let guard = SingleInstance::acquire(&id)
+            .expect("stale unlocked lock file must not block acquisition");
+        drop(guard);
     }
 
     #[test]

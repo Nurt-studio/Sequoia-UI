@@ -28,6 +28,41 @@ pub const WGSL_ARRAY_UNIFORMS: &str = include_str!("../wgsl/array_uniforms.wgsl"
 pub const WGSL_EPILOGUE: &str = include_str!("../wgsl/epilogue.wgsl");
 pub const WGSL_STD: &str = include_str!("../wgsl/std.wgsl");
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_constants_match_the_engine_contract() {
+        // Keep in sync with sequoia-shader's ENGINE limits test.
+        assert_eq!(ABI_VERSION, 2);
+        assert_eq!(MAX_UNIFORM_BYTES, 256);
+        assert_eq!(MAX_TEXTURES, 6);
+    }
+
+    #[test]
+    fn wgsl_sources_define_the_expected_entry_points() {
+        assert!(WGSL_PRELUDE.contains("struct ShaderVarying"));
+        assert!(WGSL_PRELUDE.contains("@vertex"));
+        assert!(WGSL_PRELUDE.contains("fn vs_main"));
+        assert!(WGSL_RENDER.contains("fn vs_quad"));
+        assert!(WGSL_RENDER.contains("fn fs_quad"));
+        assert!(WGSL_RENDER.contains("fn vs_glyph"));
+        assert!(WGSL_EPILOGUE.contains("fn fs_main"));
+        assert!(WGSL_APPLY_MASK.contains("fn fs_user"));
+        for source in [
+            WGSL_RENDER,
+            WGSL_PRELUDE,
+            WGSL_ARRAY_UNIFORMS,
+            WGSL_EPILOGUE,
+            WGSL_STD,
+            WGSL_APPLY_MASK,
+        ] {
+            assert!(!source.trim().is_empty());
+        }
+    }
+}
+
 pub const WGSL_APPLY_MASK: &str = concat!(
     include_str!("../wgsl/prelude.wgsl"),
     r#"
