@@ -64,32 +64,6 @@ impl DatePicker {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn label_shows_placeholder_until_a_date_is_bound() {
-        let empty = DatePicker::new(Signal::new(None)).placeholder("Pick one");
-        assert_eq!(empty.label(), "Pick one");
-
-        let picked = DatePicker::new(Signal::new(Some((2026, 12, 12))));
-        assert_eq!(picked.label(), format_long((2026, 12, 12)));
-        assert_eq!(picked.value(), Some((2026, 12, 12)));
-    }
-
-    #[test]
-    fn open_close_toggle_the_open_signal() {
-        let picker = DatePicker::new(Signal::new(None));
-        assert!(!picker.is_open());
-        picker.open();
-        assert!(picker.is_open());
-        assert!(picker.open_signal().get_untracked());
-        picker.close();
-        assert!(!picker.is_open());
-    }
-}
-
 impl View for DatePicker {
     fn body(&self) -> impl View + 'static {
         Unit
@@ -119,5 +93,31 @@ impl View for DatePicker {
                 .child(toggle)
                 .child(when(open, calendar)),
         )])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_shows_placeholder_until_a_date_is_bound() {
+        let empty = DatePicker::new(Signal::new(None)).placeholder("Pick one");
+        assert_eq!(empty.label(), "Pick one");
+
+        let picked = DatePicker::new(Signal::new(Some((2026, 12, 12))));
+        assert_eq!(picked.label(), format_long((2026, 12, 12)));
+        assert_eq!(picked.value(), Some((2026, 12, 12)));
+    }
+
+    #[test]
+    fn open_close_toggle_the_open_signal() {
+        let picker = DatePicker::new(Signal::new(None));
+        assert!(!picker.is_open());
+        picker.open();
+        assert!(picker.is_open());
+        assert!(picker.open_signal().get_untracked());
+        picker.close();
+        assert!(!picker.is_open());
     }
 }
