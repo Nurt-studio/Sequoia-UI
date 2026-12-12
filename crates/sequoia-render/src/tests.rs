@@ -343,6 +343,7 @@ fn gpu_options_carry_present_mode_and_power() {
     assert_eq!(default.present_mode, PresentMode::Vsync);
     assert_eq!(default.power_preference, PowerPreference::HighPerformance);
     assert_eq!(default.surface_format, None);
+    assert!(!default.transparent);
 }
 
 #[test]
@@ -350,6 +351,46 @@ fn gpu_options_carry_surface_format() {
     let opts = GpuOptions::with_backend(GpuBackend::Vulkan)
         .surface_format(wgpu::TextureFormat::Bgra8Unorm);
     assert_eq!(opts.surface_format, Some(wgpu::TextureFormat::Bgra8Unorm));
+}
+
+#[test]
+fn gpu_options_carry_transparency() {
+    assert!(!GpuOptions::default().transparent);
+    assert!(
+        GpuOptions::with_backend(GpuBackend::Vulkan)
+            .transparent(true)
+            .transparent
+    );
+}
+
+#[test]
+fn alpha_mode_prefers_premultiplied_for_transparent_windows() {
+    use wgpu::CompositeAlphaMode as Mode;
+    let all = [
+        Mode::Opaque,
+        Mode::PreMultiplied,
+        Mode::PostMultiplied,
+        Mode::Inherit,
+    ];
+    assert_eq!(resolve_alpha_mode(&all, true), Mode::PreMultiplied);
+    assert_eq!(
+        resolve_alpha_mode(&[Mode::Opaque, Mode::PostMultiplied], true),
+        Mode::PostMultiplied
+    );
+    assert_eq!(
+        resolve_alpha_mode(&[Mode::Opaque, Mode::Inherit], true),
+        Mode::Inherit
+    );
+    assert_eq!(
+        resolve_alpha_mode(&[Mode::Opaque], true),
+        Mode::Auto,
+        "opaque-only surfaces fall through to the wgpu fallback rule"
+    );
+    assert_eq!(
+        resolve_alpha_mode(&all, false),
+        Mode::Auto,
+        "opaque windows keep the automatic choice"
+    );
 }
 
 #[test]

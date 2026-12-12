@@ -629,15 +629,8 @@ impl AshRenderer {
         image_count = image_count.max(1);
 
         let supported = capabilities.supported_composite_alpha;
-        let composite_alpha = if supported.contains(vk::CompositeAlphaFlagsKHR::OPAQUE) {
-            vk::CompositeAlphaFlagsKHR::OPAQUE
-        } else if supported.contains(vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED) {
-            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED
-        } else if supported.contains(vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED) {
-            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED
-        } else {
-            vk::CompositeAlphaFlagsKHR::INHERIT
-        };
+        let composite_alpha =
+            crate::options::choose_composite_alpha(supported, self.options.transparent);
 
         let swapchain = self.swapchain_fn.create_swapchain(
             &vk::SwapchainCreateInfoKHR::default()

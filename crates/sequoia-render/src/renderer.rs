@@ -565,7 +565,7 @@ impl GpuRenderer {
             width: width.max(1),
             height: height.max(1),
             present_mode,
-            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            alpha_mode: resolve_alpha_mode(&caps.alpha_modes, options.transparent),
             view_formats: resolved.view_formats,
             // One frame in flight keeps a window drag from showing a frame
             // that is two vblanks old; the resize path also paints inside the

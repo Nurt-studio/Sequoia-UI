@@ -26,6 +26,10 @@ pub struct AshOptions {
     pub validation: bool,
     /// Authored (sRGB) colour used to clear the swapchain image.
     pub clear_color: Color,
+    /// Requests a transparent swapchain so the window composites over the
+    /// desktop. The renderer prefers `PRE_MULTIPLIED` and falls back to the
+    /// other supported composite alpha modes.
+    pub transparent: bool,
 }
 
 impl Default for AshOptions {
@@ -35,6 +39,7 @@ impl Default for AshOptions {
             preferred_format: None,
             validation: false,
             clear_color: Color::rgba(0.055, 0.063, 0.082, 1.0),
+            transparent: false,
         }
     }
 }
@@ -89,5 +94,68 @@ pub(crate) fn choose_present_mode(
                 Mode::FIFO
             }
         }
+    }
+}
+
+/// Picks the swapchain composite alpha for a transparent or opaque window.
+///
+/// Opaque windows keep the historical `OPAQUE` preference. Transparent ones
+/// prefer `PRE_MULTIPLIED`, matching the renderer's premultiplied output, and
+/// fall back to `POST_MULTIPLIED`, `INHERIT`, or finally `OPAQUE`.
+pub(crate) fn choose_composite_alpha(
+    supported: ash::vk::CompositeAlphaFlagsKHR,
+    transparent: bool,
+) -> ash::vk::CompositeAlphaFlagsKHR {
+    use ash::vk::CompositeAlphaFlagsKHR as Alpha;
+
+    let order: &[Alpha] = if transparent {
+        &[
+            Alpha::PRE_MULTIPLIED,
+            Alpha::POST_MULTIPLIED,
+            Alpha::INHERIT,
+            Alpha::OPAQUE,
+        ]
+    } else {
+        &[
+            Alpha::OPAQUE,
+            Alpha::PRE_MULTIPLIED,
+            Alpha::POST_MULTIPLIED,
+            Alpha::INHERIT,
+        ]
+    };
+    order
+        .iter()
+        .copied()
+        .find(|mode| supported.contains(*mode))
+        .unwrap_or(Alpha::OPAQUE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ash::vk::CompositeAlphaFlagsKHR as Alpha;
+
+    #[test]
+    fn composite_alpha_prefers_opaque_for_opaque_windows() {
+        let supported = Alpha::OPAQUE | Alpha::PRE_MULTIPLIED;
+        assert_eq!(choose_composite_alpha(supported, false), Alpha::OPAQUE);
+    }
+
+    #[test]
+    fn composite_alpha_prefers_premultiplied_for_transparent_windows() {
+        let supported = Alpha::OPAQUE | Alpha::PRE_MULTIPLIED | Alpha::POST_MULTIPLIED;
+        assert_eq!(
+            choose_composite_alpha(supported, true),
+            Alpha::PRE_MULTIPLIED
+        );
+        assert_eq!(
+            choose_composite_alpha(Alpha::OPAQUE | Alpha::POST_MULTIPLIED, true),
+            Alpha::POST_MULTIPLIED
+        );
+        assert_eq!(
+            choose_composite_alpha(Alpha::OPAQUE, true),
+            Alpha::OPAQUE,
+            "opaque-only surfaces keep the window opaque"
+        );
     }
 }

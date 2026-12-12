@@ -824,6 +824,9 @@ pub struct GpuOptions {
     pub power_preference: PowerPreference,
     /// Preferred swapchain format. `None` selects an sRGB format when available.
     pub surface_format: Option<wgpu::TextureFormat>,
+    /// Clears the swapchain with a fully transparent background so the window
+    /// composites over whatever is behind it.
+    pub transparent: bool,
 }
 
 impl GpuOptions {
@@ -855,6 +858,39 @@ impl GpuOptions {
         self.surface_format = Some(format);
         self
     }
+
+    /// Requests a transparent swapchain for a window composited over the
+    /// desktop.
+    ///
+    /// The renderer picks the first supported alpha mode out of
+    /// `PreMultiplied`, `PostMultiplied`, and `Inherit`; when the surface only
+    /// supports opaque presentation the window stays opaque.
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
+}
+
+/// Picks the swapchain alpha mode for a transparent or opaque window.
+///
+/// Opaque windows keep `Auto`. Transparent ones prefer `PreMultiplied`,
+/// because the renderer outputs premultiplied alpha, and fall back to
+/// `PostMultiplied` or `Inherit` when the surface does not offer it.
+pub(crate) fn resolve_alpha_mode(
+    available: &[wgpu::CompositeAlphaMode],
+    transparent: bool,
+) -> wgpu::CompositeAlphaMode {
+    if !transparent {
+        return wgpu::CompositeAlphaMode::Auto;
+    }
+    [
+        wgpu::CompositeAlphaMode::PreMultiplied,
+        wgpu::CompositeAlphaMode::PostMultiplied,
+        wgpu::CompositeAlphaMode::Inherit,
+    ]
+    .into_iter()
+    .find(|mode| available.contains(mode))
+    .unwrap_or(wgpu::CompositeAlphaMode::Auto)
 }
 
 /// Selects a supported presentation mode, falling back to FIFO (vsync).
