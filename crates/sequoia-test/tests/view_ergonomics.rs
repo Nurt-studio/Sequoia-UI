@@ -54,6 +54,21 @@ fn hit_testable_false_is_pointer_transparent() {
 }
 
 #[test]
+fn hit_testable_subtree_false_skips_children() {
+    let wrapped = Container::new()
+        .hit_testable_subtree(false)
+        .child(Button::new("B"));
+    let h = Harness::new(wrapped);
+    h.layout(200.0, 100.0);
+    let kids = h.children(h.root().unwrap());
+    let r = h.rect(kids[0]).unwrap();
+    assert!(
+        h.hit_test(r.center().x, r.center().y).is_none(),
+        "subtree pointer-transparent: child button must not be hit"
+    );
+}
+
+#[test]
 fn icon_button_has_square_intrinsic_size() {
     let h = Harness::new(Button::icon("nowyszkic").on_click(|| {}));
     h.layout(200.0, 200.0);

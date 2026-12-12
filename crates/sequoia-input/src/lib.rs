@@ -256,7 +256,28 @@ pub enum PointerEvent {
         pos: Point,
         modifiers: Modifiers,
     },
+
+    /// A second (or further) press of `button` within
+    /// [`DOUBLE_CLICK_MAX_INTERVAL_MS`] and
+    /// [`DOUBLE_CLICK_MAX_DISTANCE`] of the previous press at roughly
+    /// the same position. Synthesized by the runtime after the second
+    /// [`PointerEvent::Down`] is dispatched; `count` is 2 for a double
+    /// click, 3 for a triple click, and so on.
+    DoubleClick {
+        button: PointerButton,
+        pos: Point,
+        modifiers: Modifiers,
+        count: u32,
+    },
 }
+
+/// Maximum interval between two presses for them to count as a double
+/// click (milliseconds).
+pub const DOUBLE_CLICK_MAX_INTERVAL_MS: u64 = 500;
+
+/// Maximum distance between two presses for them to count as a double
+/// click (logical pixels).
+pub const DOUBLE_CLICK_MAX_DISTANCE: f32 = 5.0;
 
 impl PointerEvent {
     pub fn pos(self) -> Point {
@@ -271,6 +292,7 @@ impl PointerEvent {
             | Self::TouchDown { pos, .. }
             | Self::TouchMove { pos, .. }
             | Self::TouchUp { pos, .. }
+            | Self::DoubleClick { pos, .. }
             | Self::Pinch { pos, .. } => pos,
             Self::Cancel => Point::ZERO,
         }
@@ -321,6 +343,7 @@ impl PointerEvent {
             | Self::TouchDown { modifiers, .. }
             | Self::TouchMove { modifiers, .. }
             | Self::TouchUp { modifiers, .. }
+            | Self::DoubleClick { modifiers, .. }
             | Self::Pinch { modifiers, .. } => modifiers,
             Self::Cancel => Modifiers::NONE,
         }

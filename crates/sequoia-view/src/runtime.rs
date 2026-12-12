@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::dnd::{
     ActiveDrag, DragEnd, DragId, DragOptions, DragPayload, DragSession, DropPosition, PendingDrag,
@@ -18,11 +18,11 @@ use sequoia_core::{
 };
 use sequoia_input::{
     CursorIcon, Event, EventPhase, ImeEvent, Key, KeyEvent, Modifiers, PenTool, PointerButton,
-    PointerEvent,
+    PointerEvent, DOUBLE_CLICK_MAX_DISTANCE, DOUBLE_CLICK_MAX_INTERVAL_MS,
 };
 use sequoia_layout::{
-    Align, Axis, ContainerStyle, Dock, DockStyle, FlexItem, GridPlacement, GridStyle, LayoutCtx,
-    LayoutStyle, MasonryStyle, Overflow, Track, WrapStyle, clamp_to, distribute_flex,
+    Align, Axis, ContainerStyle, Direction, Dock, DockStyle, FlexItem, GridPlacement, GridStyle,
+    LayoutCtx, LayoutStyle, MasonryStyle, Overflow, Track, WrapStyle, clamp_to, distribute_flex,
     dock_layout_order, dock_thickness, masonry_assign, masonry_column_width, resolve_cross,
     resolve_dock, resolve_flex_basis, resolve_main, resolve_tracks, sanitize_gap, track_offsets,
     wrap_lines,
@@ -55,6 +55,17 @@ impl ElementId {
     /// Stable key that includes the arena generation, for cache invalidation.
     pub fn key(self) -> u64 {
         (u64::from(self.generation) << 32) | u64::from(self.index)
+    }
+
+    /// Rebuilds an id from its [`key`](Self::key).
+    ///
+    /// The result is only valid while the element is still alive; callers
+    /// resolve it against a runtime before using it.
+    pub fn from_key(key: u64) -> Self {
+        Self {
+            index: key as u32,
+            generation: (key >> 32) as u32,
+        }
     }
 }
 
@@ -143,6 +154,8 @@ struct Element {
     rect: Cell<Rect>,
     /// False while layout culls this subtree past the visible main axis.
     laid_out: Cell<bool>,
+    /// Effective layout direction resolved during arrange.
+    direction: Cell<Direction>,
 }
 
 #[derive(Default)]
@@ -193,6 +206,145 @@ impl Arena {
 /// the second probe and force a full re-measure on every frame.
 const MAX_MEASURE_VARIANTS: usize = 4;
 
+/// Measure-cache slot for one arena index.
+///
+/// Slots live in a `Vec` indexed by `ElementId::index` instead of a
+/// `HashMap<ElementId, _>`: layout probes the cache several times per element
+/// per pass, and hashing every lookup cost more than the measurement it
+/// saved on large trees. A slot whose stored id no longer matches (the
+/// arena slot was freed and reused under a new generation) reads as empty.
+#[derive(Default)]
+struct MeasureSlot {
+    id: Option<ElementId>,
+    entries: Vec<MeasureEntry>,
+}
+
+impl MeasureSlot {
+    fn entries_for(&mut self, el: ElementId) -> &mut Vec<MeasureEntry> {
+        if self.id != Some(el) {
+            self.id = Some(el);
+            self.entries.clear();
+        }
+        &mut self.entries
+    }
+
+    fn entries_get(&mut self, el: ElementId) -> Option<&mut Vec<MeasureEntry>> {
+        (self.id == Some(el)).then_some(&mut self.entries)
+    }
+}
+
+fn measure_slot(slots: &mut [MeasureSlot], el: ElementId) -> Option<&mut MeasureSlot> {
+    slots.get_mut(el.index as usize)
+}
+
+fn measure_slot_grow(slots: &mut Vec<MeasureSlot>, el: ElementId) -> &mut MeasureSlot {
+    let idx = el.index as usize;
+    if slots.len() <= idx {
+        slots.resize_with(idx + 1, MeasureSlot::default);
+    }
+    &mut slots[idx]
+}
+
+fn clear_all_measures(slots: &mut [MeasureSlot]) {
+    for slot in slots {
+        slot.entries.clear();
+    }
+}
+
+/// Per-element cache for the subtree scans behind flex layout
+/// (`subtree_has_wrap_axis` / `subtree_redistributes`). Indexed by arena
+/// slot like [`MeasureSlot`]; `stamp` is the layout pass that filled the
+/// values (`-1` = unknown, otherwise 0/1), so a pass bump invalidates the
+/// whole cache without clearing the `Vec`.
+#[derive(Clone, Copy)]
+struct WrapSlot {
+    generation: u32,
+    stamp: u64,
+    vals: [i8; 3],
+}
+
+impl Default for WrapSlot {
+    fn default() -> Self {
+        Self {
+            generation: u32::MAX,
+            stamp: 0,
+            vals: [-1; 3],
+        }
+    }
+}
+
+/// One child's pre-distribution flex data, computed by `measure_children`
+/// and reused by `arrange_children_linear` / `arrange_children_wrapped`
+/// within the same layout pass.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+struct FlexInfo {
+    child: ElementId,
+    orig: usize,
+    base: f32,
+    grow: f32,
+    shrink: f32,
+    cross: f32,
+    min: f32,
+    max: f32,
+    cs: LayoutStyle,
+}
+
+/// Results of one container's measure phase, kept for arrange.
+///
+/// A scratch entry is validated by layout epoch (bumped on every rebuild
+/// and environment change), available size, the children snapshot, a
+/// clean-dirty scan, and a per-child style comparison — the same inputs
+/// the measure cache keys on, so a hit is safe across passes, not just
+/// within one. `styles` is parallel to `children` (all children, absolute
+/// included, so flow membership flips are caught too).
+#[derive(Clone)]
+struct FlexScratch {
+    epoch: u64,
+    axis: Axis,
+    wrap: bool,
+    avail_main: f32,
+    avail_cross: f32,
+    children: Vec<ElementId>,
+    styles: Vec<LayoutStyle>,
+    infos: Vec<FlexInfo>,
+    /// Index into `children` where main-axis culling cut the flow, if any.
+    cut: Option<usize>,
+}
+
+#[derive(Clone)]
+struct GridScratch {
+    epoch: u64,
+    avail: Size,
+    children: Vec<ElementId>,
+    styles: Vec<LayoutStyle>,
+    cells: Vec<(usize, usize, usize, usize)>,
+    child_sizes: Vec<Option<Size>>,
+    widths: Vec<f32>,
+    heights: Vec<f32>,
+    xs: Vec<f32>,
+    ys: Vec<f32>,
+}
+
+#[derive(Clone)]
+struct WrapScratch {
+    epoch: u64,
+    axis: Axis,
+    avail_main: f32,
+    children: Vec<ElementId>,
+    styles: Vec<LayoutStyle>,
+    mains: Vec<f32>,
+    crosses: Vec<f32>,
+    ids: Vec<ElementId>,
+    lines: Vec<(usize, usize)>,
+}
+
+enum LayoutScratch {
+    Flex(FlexScratch),
+    Grid(GridScratch),
+    Wrap(WrapScratch),
+}
+
 #[derive(Clone)]
 struct MeasureEntry {
     constraints: Constraints,
@@ -237,7 +389,7 @@ struct Inner {
     queue: RefCell<Vec<ElementId>>,
     root: Cell<Option<ElementId>>,
     stats: Cell<Stats>,
-    measures: RefCell<HashMap<ElementId, Vec<MeasureEntry>>>,
+    measures: RefCell<Vec<MeasureSlot>>,
     interact: Cell<InteractState>,
     environment: RefCell<Environment>,
 
@@ -262,6 +414,13 @@ struct Inner {
 
     scale: Cell<f32>,
 
+    /// Base layout direction; subtrees can override it through their style.
+    direction: Cell<Direction>,
+
+    /// Content box of the container whose children are being arranged. Used
+    /// to mirror child placements when the direction is RTL.
+    mirror_frame: Cell<Option<Rect>>,
+
     safe_insets: Cell<Edges>,
 
     errors: RefCell<Vec<RuntimeError>>,
@@ -274,11 +433,25 @@ struct Inner {
 
     touches: RefCell<HashMap<u64, Point>>,
 
+    /// Last pointer press, for double-click synthesis in `pointer_down`.
+    last_click: Cell<Option<(PointerButton, Point, Instant, u32)>>,
+
     shapes: sequoia_draw::ShapeCache,
 
     window: Cell<WindowId>,
 
-    wrap_cache: RefCell<HashMap<(u32, u32, u8), bool>>,
+    wrap_cache: RefCell<Vec<WrapSlot>>,
+
+    /// Monotonic layout-pass counter. Bumped once per `layout_once`; stamps
+    /// the wrap cache and the measure→arrange scratch entries so stale
+    /// results from an earlier pass read as misses without clearing.
+    layout_pass: Cell<u64>,
+
+    /// Per-container results computed during the measure phase of the
+    /// current pass and reused by arrange (flex infos, grid tracks/cells,
+    /// wrap lines). Keyed by container element; validated by pass stamp,
+    /// available size, and the children snapshot.
+    layout_scratch: RefCell<HashMap<ElementId, LayoutScratch>>,
 
     live_anims: RefCell<HashMap<(ElementId, u64), AnimState>>,
 
@@ -404,7 +577,7 @@ impl Runtime {
                 queue: RefCell::default(),
                 root: Cell::new(None),
                 stats: Cell::new(Stats::default()),
-                measures: RefCell::new(HashMap::new()),
+                measures: RefCell::new(Vec::new()),
                 interact: Cell::new(InteractState::default()),
                 environment: RefCell::new(Environment::new()),
                 env_listener: RefCell::new(None),
@@ -420,14 +593,19 @@ impl Runtime {
                 root_fill: Cell::new(false),
                 window_size: Signal::new(Size::ZERO),
                 scale: Cell::new(1.0),
+                direction: Cell::new(Direction::Ltr),
+                mirror_frame: Cell::new(None),
                 safe_insets: Cell::new(Edges::ZERO),
                 errors: RefCell::new(Vec::new()),
                 errors_seq: Signal::new(0),
                 stylus_pressure: Cell::new(1.0),
                 stylus_tool: Cell::new(PenTool::Mouse),
                 touches: RefCell::new(HashMap::new()),
+                last_click: Cell::new(None),
                 window: Cell::new(WindowId::PRIMARY),
-                wrap_cache: RefCell::new(HashMap::new()),
+                wrap_cache: RefCell::new(Vec::new()),
+                layout_pass: Cell::new(0),
+                layout_scratch: RefCell::new(HashMap::new()),
                 live_anims: RefCell::new(HashMap::new()),
                 clock: Cell::new(FrameClock::new()),
                 damage: RefCell::new(crate::damage::DamageTracker::new()),
@@ -535,6 +713,31 @@ impl Runtime {
         self.mark_full_damage();
     }
 
+    /// Base layout direction for every window subtree.
+    pub fn direction(&self) -> Direction {
+        self.inner.direction.get()
+    }
+
+    /// Sets the base layout direction and relayouts on the next frame.
+    pub fn set_direction(&self, direction: Direction) {
+        if self.inner.direction.get() == direction {
+            return;
+        }
+        self.inner.direction.set(direction);
+        self.inner.layout_dirty.set(true);
+        self.mark_full_damage();
+    }
+
+    /// Effective layout direction of an element after the last arrange.
+    pub fn direction_of(&self, el: ElementId) -> Direction {
+        self.inner
+            .arena
+            .borrow()
+            .get(el)
+            .map(|e| e.direction.get())
+            .unwrap_or_else(|| self.inner.direction.get())
+    }
+
     pub fn safe_insets(&self) -> Edges {
         self.inner.safe_insets.get()
     }
@@ -553,13 +756,19 @@ impl Runtime {
         self.inner.layout_dirty.set(true);
         // `layout_style_ctx` reads the environment (theme font size, etc.), so
         // every cached measurement is stale now.
-        self.inner.measures.borrow_mut().clear();
+        clear_all_measures(&mut self.inner.measures.borrow_mut());
+        self.inner
+            .layout_epoch
+            .set(self.inner.layout_epoch.get().wrapping_add(1));
         self.mark_full_damage();
         let weak = Rc::downgrade(&self.inner);
         *self.inner.env_listener.borrow_mut() = Some(env.on_change(move || {
             if let Some(inner) = weak.upgrade() {
                 inner.layout_dirty.set(true);
-                inner.measures.borrow_mut().clear();
+                clear_all_measures(&mut inner.measures.borrow_mut());
+                inner
+                    .layout_epoch
+                    .set(inner.layout_epoch.get().wrapping_add(1));
                 inner.layers.borrow_mut().invalidate_all();
                 inner.damage.borrow_mut().mark_full();
                 if let Some(h) = inner.redraw.borrow().as_ref() {
@@ -750,8 +959,8 @@ impl Runtime {
             .inner
             .measures
             .borrow()
-            .values()
-            .filter(|entries| !entries.is_empty())
+            .iter()
+            .filter(|slot| !slot.entries.is_empty())
             .count();
         let threshold = (cached / 4).max(1);
         let mut ids: Vec<ElementId> = Vec::new();
@@ -777,7 +986,7 @@ impl Runtime {
             .layout_epoch
             .set(self.inner.layout_epoch.get().wrapping_add(1));
         if wholesale {
-            self.inner.measures.borrow_mut().clear();
+            clear_all_measures(&mut self.inner.measures.borrow_mut());
             let mut s = self.inner.stats.get();
             s.measure_invalidations += cached as u64;
             self.inner.stats.set(s);
@@ -1086,6 +1295,7 @@ impl Runtime {
                 self.record_error(id, type_name, "on_mount panicked".to_string());
             }
         }
+        self.apply_autofocus(id);
         self.inner.root.set(Some(id));
         self.mark_full_damage();
     }
@@ -1523,7 +1733,10 @@ impl Runtime {
         let Some(root) = self.inner.root.get() else {
             return;
         };
-        self.inner.wrap_cache.borrow_mut().clear();
+        // One pass number stamps both the wrap cache and the measure→arrange
+        // scratch, replacing the per-pass `wrap_cache.clear()`.
+        let pass = self.inner.layout_pass.get().wrapping_add(1);
+        self.inner.layout_pass.set(if pass == 0 { 1 } else { pass });
         if self.inner.viewport.get() != bounds {
             self.inner.layers.borrow_mut().invalidate_all();
             let mut damage = self.inner.damage.borrow_mut();
@@ -1543,7 +1756,17 @@ impl Runtime {
         let mut ctx = LayoutCtx::new(text, default_font_size);
         let c = Constraints::loose(Size::new(bounds.size.width, bounds.size.height));
         let measure_start = Instant::now();
-        let measured = self.measure(root, c, &mut ctx);
+        // The root call has no ancestor `measure` to catch a panicking
+        // cache probe (see `measure`), so guard it here once per pass.
+        let measured =
+            match std::panic::catch_unwind(AssertUnwindSafe(|| self.measure(root, c, &mut ctx))) {
+                Ok(s) => s,
+                Err(_) => {
+                    let type_name = self.type_name_of(root).unwrap_or_else(|| "?".into());
+                    self.record_error(root, type_name, "measure panicked".to_string());
+                    Size::ZERO
+                }
+            };
         self.inner
             .measure_ns
             .set(measure_start.elapsed().as_nanos() as u64);
@@ -1753,6 +1976,11 @@ impl Runtime {
             return None;
         }
         let v = self.view_rc(el);
+        if v.as_ref()
+            .is_some_and(|v| !v.layout_style_erased().hit_testable_subtree)
+        {
+            return None;
+        }
         let self_only = v.as_ref().is_some_and(|v| v.hit_test_self_only_erased());
         let self_hit = v
             .as_ref()
@@ -1874,6 +2102,25 @@ impl Runtime {
             return;
         }
 
+        // Double-click synthesis: a press close in time and space to
+        // the previous press of the same button increments the count.
+        let click_count = {
+            let now = Instant::now();
+            let count = match self.inner.last_click.get() {
+                Some((b, p, t, c))
+                    if b == button
+                        && (pos - p).length() <= DOUBLE_CLICK_MAX_DISTANCE
+                        && now.duration_since(t)
+                            <= Duration::from_millis(DOUBLE_CLICK_MAX_INTERVAL_MS) =>
+                {
+                    c + 1
+                }
+                _ => 1,
+            };
+            self.inner.last_click.set(Some((button, pos, now, count)));
+            count
+        };
+
         let doomed = self.inner.overlays.borrow().outside_dismiss_ids(pos);
         for id in doomed {
             self.overlay_hide(id);
@@ -1909,6 +2156,20 @@ impl Runtime {
                 let mut st = self.inner.interact.get();
                 st.captured = Some(cap);
                 self.inner.interact.set(st);
+            }
+        }
+        if click_count >= 2 {
+            if let Some(t) = target {
+                let ev = Event::Pointer(PointerEvent::DoubleClick {
+                    button,
+                    pos,
+                    modifiers: mods,
+                    count: click_count,
+                });
+                self.dispatch_chain(t, &ev, pos, text);
+                if let Event::Pointer(pe) = &ev {
+                    self.forward_surface_pointer(t, pe);
+                }
             }
         }
         self.request_redraw();
@@ -2304,6 +2565,7 @@ impl Runtime {
                 self.record_error(el, type_name, "on_mount panicked".to_string());
             }
         }
+        self.apply_autofocus(el);
         entry.element.set(Some(el));
         let id = self.inner.overlays.borrow_mut().insert(entry);
         let _ = transient;
@@ -2349,7 +2611,34 @@ impl Runtime {
         let Some(root) = self.inner.root.get() else {
             return Vec::new();
         };
-        self.accessibility_children(root)
+        let mut out = self.accessibility_children(root);
+        // Overlays (dialogs, menus, tooltips) hang off the tree, not under
+        // the root, so their content is appended after it.
+        for id in self.overlay_ids() {
+            if let Some(el) = self.overlay_element(id)
+                && self.is_alive(el)
+            {
+                out.extend(self.accessibility_node(el));
+            }
+        }
+        out
+    }
+
+    fn accessibility_node(&self, el: ElementId) -> Vec<crate::a11y::AccessibleNode> {
+        let kids = self.accessibility_children(el);
+        match self.view_rc(el).and_then(|v| v.accessibility_erased()) {
+            Some(a) => vec![crate::a11y::AccessibleNode {
+                element: el,
+                role: a.role,
+                label: a.label,
+                value: a.value,
+                caret: a.caret,
+                selection: a.selection,
+                disabled: a.disabled,
+                children: kids,
+            }],
+            None => kids,
+        }
     }
 
     fn accessibility_children(&self, el: ElementId) -> Vec<crate::a11y::AccessibleNode> {
@@ -2358,22 +2647,18 @@ impl Runtime {
             if !self.is_alive(child) {
                 continue;
             }
-            let kids = self.accessibility_children(child);
-            match self.view_rc(child).and_then(|v| v.accessibility_erased()) {
-                Some(a) => out.push(crate::a11y::AccessibleNode {
-                    element: child,
-                    role: a.role,
-                    label: a.label,
-                    value: a.value,
-                    caret: a.caret,
-                    selection: a.selection,
-                    disabled: a.disabled,
-                    children: kids,
-                }),
-                None => out.extend(kids),
-            }
+            out.extend(self.accessibility_node(child));
         }
         out
+    }
+
+    /// Element that currently owns keyboard focus.
+    pub fn focused_element(&self) -> Option<ElementId> {
+        self.inner
+            .interact
+            .get()
+            .focus
+            .filter(|&el| self.is_alive(el))
     }
 
     pub fn overlay_ids(&self) -> Vec<OverlayId> {
@@ -3090,6 +3375,16 @@ impl Runtime {
         self.dismiss_focus_lost(st.focus);
     }
 
+    /// Focuses `el` when its view asked for autofocus on mount.
+    fn apply_autofocus(&self, el: ElementId) {
+        if self
+            .view_rc(el)
+            .is_some_and(|v| v.autofocus_erased())
+        {
+            self.set_focus(Some(el));
+        }
+    }
+
     pub fn set_focus(&self, el: Option<ElementId>) {
         let mut st = self.inner.interact.get();
         let old = st.focus;
@@ -3344,13 +3639,17 @@ impl Runtime {
         if view.is_leaf() || !(style.width.is_fit() || style.height.is_fit()) {
             return style;
         }
-        let children = self.children(el);
-        if children.len() != 1 {
+        // Length + first-child probes instead of cloning the child list:
+        // this runs for every fit-sized container on every measure.
+        if self.children_len(el) != 1 {
             return style;
         }
+        let Some(first) = self.child_at(el, 0) else {
+            return style;
+        };
         let child_style = self
-            .view_rc(children[0])
-            .map(|v| v.layout_style_ctx_erased(self, children[0]))
+            .view_rc(first)
+            .map(|v| v.layout_style_ctx_erased(self, first))
             .unwrap_or_default();
         if style.width.is_fit() && child_style.width.is_fill() {
             style.width = child_style.width;
@@ -3388,6 +3687,17 @@ impl Runtime {
     }
 
     fn measure(&self, el: ElementId, constraints: Constraints, ctx: &mut LayoutCtx) -> Size {
+        self.inner
+            .measure_calls
+            .set(self.inner.measure_calls.get().wrapping_add(1));
+        // Fast path: a clean element with a cached size for these exact
+        // constraints and style needs no work, and no panic isolation either
+        // — nothing user-written runs beyond the style lookup that the
+        // caching contract already trusts. Misses fall through to the
+        // isolated slow path in `measure_inner` unchanged.
+        if let Some(size) = self.measure_cache_probe(el, constraints) {
+            return size;
+        }
         match std::panic::catch_unwind(AssertUnwindSafe(|| {
             self.measure_inner(el, constraints, ctx)
         })) {
@@ -3400,16 +3710,50 @@ impl Runtime {
         }
     }
 
+    /// Clean-element cache probe shared by `measure` (fast path) and the top
+    /// of `measure_inner`. Returns the cached size on a constraints+style
+    /// hit; a dirty or pending element always misses.
+    fn measure_cache_probe(&self, el: ElementId, constraints: Constraints) -> Option<Size> {
+        let clean = self
+            .inner
+            .arena
+            .borrow()
+            .get(el)
+            .map(|e| e.dirty.is_empty())
+            .unwrap_or(false);
+        if !clean {
+            return None;
+        }
+        // The style is part of the key: `layout_style_ctx` can depend
+        // on the environment or on signals, and returning the cached
+        // size without it pinned elements to a stale size.
+        let style = self.child_layout_style(el);
+        let tick = self.inner.measure_clock.get().wrapping_add(1);
+        let mut measures = self.inner.measures.borrow_mut();
+        let slot = measure_slot(&mut measures, el)?;
+        let entries = slot.entries_get(el)?;
+        let entry = entries
+            .iter_mut()
+            .find(|e| e.constraints == constraints && e.style == style)?;
+        // `MAX_MEASURE_VARIANTS` evicts the least recently used
+        // variant: stamping the hit keeps the variant this pass
+        // keeps using from aging out when another probe variant is
+        // stored, without moving the entry itself.
+        entry.last_use = tick;
+        self.inner.measure_clock.set(tick);
+        let size = entry.size;
+        self.inner
+            .measure_hits
+            .set(self.inner.measure_hits.get().wrapping_add(1));
+        Some(size)
+    }
+
     fn baseline_offset(&self, el: ElementId, width: f32, ctx: &mut LayoutCtx) -> Option<f32> {
         self.view_rc(el)
             .and_then(|v| v.baseline_offset_erased(ctx, width))
     }
 
     fn measure_inner(&self, el: ElementId, constraints: Constraints, ctx: &mut LayoutCtx) -> Size {
-        self.inner
-            .measure_calls
-            .set(self.inner.measure_calls.get().wrapping_add(1));
-
         // A leaf whose rebuild waited while it was off screen is now being
         // reached by layout (it became visible, or its size is needed), so
         // bring its content up to date before trusting any cached size.
@@ -3429,35 +3773,8 @@ impl Runtime {
             self.inner.stats.set(s);
         }
 
-        {
-            let arena = self.inner.arena.borrow();
-            let clean = arena.get(el).map(|e| e.dirty.is_empty()).unwrap_or(false);
-            drop(arena);
-            if clean {
-                // The style is part of the key: `layout_style_ctx` can depend
-                // on the environment or on signals, and returning the cached
-                // size without it pinned elements to a stale size.
-                let style = self.child_layout_style(el);
-                let tick = self.inner.measure_clock.get().wrapping_add(1);
-                let mut measures = self.inner.measures.borrow_mut();
-                if let Some(entries) = measures.get_mut(&el)
-                    && let Some(entry) = entries
-                        .iter_mut()
-                        .find(|e| e.constraints == constraints && e.style == style)
-                {
-                    // `MAX_MEASURE_VARIANTS` evicts the least recently used
-                    // variant: stamping the hit keeps the variant this pass
-                    // keeps using from aging out when another probe variant is
-                    // stored, without moving the entry itself.
-                    entry.last_use = tick;
-                    self.inner.measure_clock.set(tick);
-                    let size = entry.size;
-                    self.inner
-                        .measure_hits
-                        .set(self.inner.measure_hits.get().wrapping_add(1));
-                    return size;
-                }
-            }
+        if let Some(size) = self.measure_cache_probe(el, constraints) {
+            return size;
         }
         let Some(v) = self.view_rc(el) else {
             return Size::ZERO;
@@ -3488,7 +3805,8 @@ impl Runtime {
         {
             let tick = self.inner.measure_clock.get().wrapping_add(1);
             let mut measures = self.inner.measures.borrow_mut();
-            if let Some(entries) = measures.get_mut(&el)
+            if let Some(slot) = measure_slot(&mut measures, el)
+                && let Some(entries) = slot.entries_get(el)
                 && let Some(entry) = entries.iter_mut().find(|e| {
                     e.constraints == constraints
                         && e.style == style
@@ -3604,6 +3922,7 @@ impl Runtime {
                 ((if content_height { avail.height } else { h }) - pad.vertical_sum()).max(0.0),
             );
             let (total_main, cross_max) = self.measure_children(
+                el,
                 &children,
                 &cstyle,
                 inner_avail,
@@ -3637,7 +3956,7 @@ impl Runtime {
                 ((if content_width { avail.width } else { w }) - pad.horizontal_sum()).max(0.0),
                 ((if content_height { avail.height } else { h }) - pad.vertical_sum()).max(0.0),
             );
-            let (gw, gh) = self.measure_grid(&children, gstyle, &placements, inner_avail, ctx);
+            let (gw, gh) = self.measure_grid(el, &children, gstyle, &placements, inner_avail, ctx);
             if content_width && intrinsic.is_none() {
                 w = gw + pad.horizontal_sum();
             }
@@ -3675,7 +3994,7 @@ impl Runtime {
                 ((if content_width { avail.width } else { w }) - pad.horizontal_sum()).max(0.0),
                 ((if content_height { avail.height } else { h }) - pad.vertical_sum()).max(0.0),
             );
-            let (ww, wh) = self.measure_wrap(&children, &wstyle, inner_avail, ctx);
+            let (ww, wh) = self.measure_wrap(el, &children, &wstyle, inner_avail, ctx);
             if content_width && intrinsic.is_none() {
                 w = ww + pad.horizontal_sum();
             }
@@ -3751,7 +4070,7 @@ impl Runtime {
                 last_use: tick,
             };
             let mut measures = self.inner.measures.borrow_mut();
-            let entries = measures.entry(el).or_default();
+            let entries = measure_slot_grow(&mut measures, el).entries_for(el);
             if let Some(slot) = entries.iter_mut().find(|e| e.constraints == constraints) {
                 *slot = entry;
             } else {
@@ -3771,6 +4090,7 @@ impl Runtime {
 
     fn measure_children(
         &self,
+        el: ElementId,
         children: &[ElementId],
         cstyle: &ContainerStyle,
         inner_avail: Size,
@@ -3784,16 +4104,22 @@ impl Runtime {
         };
 
         if cstyle.wrap {
-            let flow: Vec<(usize, ElementId)> = children
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(_, c)| !self.child_layout_style(*c).is_absolute())
-                .collect();
+            let mut all_styles: Vec<LayoutStyle> = Vec::with_capacity(children.len());
+            let mut flow: Vec<(usize, ElementId)> = Vec::with_capacity(children.len());
+            for (i, &c) in children.iter().enumerate() {
+                let cs = self.child_layout_style(c);
+                all_styles.push(cs);
+                if !cs.is_absolute() {
+                    flow.push((i, c));
+                }
+            }
             if flow.is_empty() {
                 return (0.0, 0.0);
             }
             return self.measure_children_wrapped(
+                el,
+                children,
+                all_styles,
                 &flow,
                 cstyle,
                 inner_avail,
@@ -3817,15 +4143,28 @@ impl Runtime {
         let mut ids = Vec::with_capacity(capacity);
         let mut used_outer = 0.0_f32;
         let mut shrinkable = false;
+        // Scratch for arrange: every child's style (absolute included) plus
+        // the flow infos gathered below.
+        let mut all_styles: Vec<LayoutStyle> = Vec::with_capacity(children.len());
+        let mut infos: Vec<FlexInfo> = Vec::with_capacity(capacity);
+        let mut cut: Option<usize> = None;
 
         for (orig_i, &child) in children.iter().enumerate() {
             let cs = self.child_layout_style(child);
+            all_styles.push(cs);
             if cs.is_absolute() {
                 continue;
             }
             let extra = flex.get(orig_i).copied().unwrap_or(0.0);
-            let (base, grow, shrink, cross, mn, mx) =
-                self.child_layout_info_full(child, cstyle, avail_main, avail_cross, extra, ctx);
+            let (base, grow, shrink, cross, mn, mx) = self.child_layout_info_full(
+                child,
+                &cs,
+                cstyle,
+                avail_main,
+                avail_cross,
+                extra,
+                ctx,
+            );
             let fixed = Self::cullable_main(&cs, cstyle.axis, base, mn);
             shrinkable |= !fixed;
             if !bases.is_empty() {
@@ -3839,10 +4178,36 @@ impl Runtime {
             }
             items.push(FlexItem::new(base, grow, shrink, mn, mx));
             child_styles.push(cs);
+            infos.push(FlexInfo {
+                child,
+                orig: orig_i,
+                base,
+                grow,
+                shrink,
+                cross,
+                min: mn,
+                max: mx,
+                cs,
+            });
             if cull && !shrinkable && used_outer > avail_main && fixed {
+                cut = Some(orig_i + 1);
                 break;
             }
         }
+        self.inner.layout_scratch.borrow_mut().insert(
+            el,
+            LayoutScratch::Flex(FlexScratch {
+                epoch: self.inner.layout_epoch.get(),
+                axis: cstyle.axis,
+                wrap: false,
+                avail_main,
+                avail_cross,
+                children: children.to_vec(),
+                styles: all_styles,
+                infos,
+                cut,
+            }),
+        );
         if bases.is_empty() {
             return (0.0, 0.0);
         }
@@ -3852,8 +4217,14 @@ impl Runtime {
         if need_cross && avail_main.is_finite() {
             for (k, &child) in ids.iter().enumerate() {
                 if self.subtree_has_wrap_axis(child, cstyle.axis) {
-                    crosses[k] =
-                        self.constrained_cross(child, cstyle.axis, bases[k], avail_cross, ctx);
+                    crosses[k] = self.constrained_cross(
+                        child,
+                        &child_styles[k],
+                        cstyle.axis,
+                        bases[k],
+                        avail_cross,
+                        ctx,
+                    );
                 }
             }
         }
@@ -3869,6 +4240,9 @@ impl Runtime {
 
     fn measure_children_wrapped(
         &self,
+        el: ElementId,
+        children: &[ElementId],
+        all_styles: Vec<LayoutStyle>,
         flow: &[(usize, ElementId)],
         cstyle: &ContainerStyle,
         inner_avail: Size,
@@ -3887,17 +4261,52 @@ impl Runtime {
         let mut shrinks = Vec::with_capacity(flow.len());
         let mut mins = Vec::with_capacity(flow.len());
         let mut maxs = Vec::with_capacity(flow.len());
+        let mut infos: Vec<FlexInfo> = Vec::with_capacity(flow.len());
         for &(orig_i, child) in flow {
             let extra = flex.get(orig_i).copied().unwrap_or(0.0);
-            let (base, grow, shrink, cross, mn, mx) =
-                self.child_layout_info_full(child, cstyle, avail_main, avail_cross, extra, ctx);
+            // Fetched once by the caller while building the flow list.
+            let cs = all_styles[orig_i];
+            let (base, grow, shrink, cross, mn, mx) = self.child_layout_info_full(
+                child,
+                &cs,
+                cstyle,
+                avail_main,
+                avail_cross,
+                extra,
+                ctx,
+            );
             mains.push(base);
             crosses.push(cross);
             grows.push(grow);
             shrinks.push(shrink);
             mins.push(mn);
             maxs.push(mx);
+            infos.push(FlexInfo {
+                child,
+                orig: orig_i,
+                base,
+                grow,
+                shrink,
+                cross,
+                min: mn,
+                max: mx,
+                cs,
+            });
         }
+        self.inner.layout_scratch.borrow_mut().insert(
+            el,
+            LayoutScratch::Flex(FlexScratch {
+                epoch: self.inner.layout_epoch.get(),
+                axis: cstyle.axis,
+                wrap: true,
+                avail_main,
+                avail_cross,
+                children: children.to_vec(),
+                styles: all_styles,
+                infos,
+                cut: None,
+            }),
+        );
         let lines = wrap_lines(&mains, avail_main, cstyle.gap);
         if lines.is_empty() {
             return (0.0, 0.0);
@@ -3925,13 +4334,152 @@ impl Runtime {
         (main_max.max(0.0), cross_total.max(0.0))
     }
 
+    /// Cached [`WrapSlot`] lookup for one subtree-scan flavour (`0`/`1` =
+    /// wrap axis, `2` = redistributes) in the current layout pass.
+    fn wrap_cached(&self, el: ElementId, axis_u8: u8) -> Option<bool> {
+        let cache = self.inner.wrap_cache.borrow();
+        let slot = cache.get(el.index as usize)?;
+        if slot.generation != el.generation || slot.stamp != self.inner.layout_pass.get() {
+            return None;
+        }
+        match slot.vals[axis_u8 as usize] {
+            -1 => None,
+            0 => Some(false),
+            _ => Some(true),
+        }
+    }
+
+    fn wrap_store(&self, el: ElementId, axis_u8: u8, found: bool) {
+        let pass = self.inner.layout_pass.get();
+        let mut cache = self.inner.wrap_cache.borrow_mut();
+        let idx = el.index as usize;
+        if cache.len() <= idx {
+            cache.resize_with(idx + 1, WrapSlot::default);
+        }
+        let slot = &mut cache[idx];
+        if slot.generation != el.generation || slot.stamp != pass {
+            *slot = WrapSlot {
+                generation: el.generation,
+                stamp: pass,
+                vals: [-1; 3],
+            };
+        }
+        slot.vals[axis_u8 as usize] = found as i8;
+    }
+
+    /// Whether every child is clean (no pending rebuild) and still
+    /// resolves to the style captured in a scratch entry. This is the
+    /// per-child half of scratch validation; epoch + available size +
+    /// children snapshot are checked by the callers under the scratch
+    /// borrow, before anything user-written runs.
+    fn children_styles_clean(&self, children: &[ElementId], styles: &[LayoutStyle]) -> bool {
+        if children.len() != styles.len() {
+            return false;
+        }
+        for (&child, &stored) in children.iter().zip(styles) {
+            let clean = self
+                .inner
+                .arena
+                .borrow()
+                .get(child)
+                .map(|e| e.dirty.is_empty())
+                .unwrap_or(false);
+            if !clean || self.child_layout_style(child) != stored {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn flex_scratch(
+        &self,
+        el: ElementId,
+        children: &[ElementId],
+        axis: Axis,
+        wrap: bool,
+        avail_main: f32,
+        avail_cross: f32,
+    ) -> Option<(Vec<FlexInfo>, Option<usize>)> {
+        let (infos, cut, styles) = {
+            let scratch = self.inner.layout_scratch.borrow();
+            let LayoutScratch::Flex(f) = scratch.get(&el)? else {
+                return None;
+            };
+            if f.epoch != self.inner.layout_epoch.get()
+                || f.axis != axis
+                || f.wrap != wrap
+                || f.avail_main != avail_main
+                || f.avail_cross != avail_cross
+                || f.children.as_slice() != children
+            {
+                return None;
+            }
+            (f.infos.clone(), f.cut, f.styles.clone())
+        };
+        if !self.children_styles_clean(children, &styles) {
+            return None;
+        }
+        Some((infos, cut))
+    }
+
+    fn grid_scratch(
+        &self,
+        el: ElementId,
+        children: &[ElementId],
+        avail: Size,
+    ) -> Option<GridScratch> {
+        let found = {
+            let scratch = self.inner.layout_scratch.borrow();
+            let LayoutScratch::Grid(g) = scratch.get(&el)? else {
+                return None;
+            };
+            if g.epoch != self.inner.layout_epoch.get()
+                || g.avail != avail
+                || g.children.as_slice() != children
+            {
+                return None;
+            }
+            g.clone()
+        };
+        if !self.children_styles_clean(children, &found.styles) {
+            return None;
+        }
+        Some(found)
+    }
+
+    fn wrap_scratch(
+        &self,
+        el: ElementId,
+        children: &[ElementId],
+        axis: Axis,
+        avail_main: f32,
+    ) -> Option<WrapScratch> {
+        let found = {
+            let scratch = self.inner.layout_scratch.borrow();
+            let LayoutScratch::Wrap(w) = scratch.get(&el)? else {
+                return None;
+            };
+            if w.epoch != self.inner.layout_epoch.get()
+                || w.axis != axis
+                || w.avail_main != avail_main
+                || w.children.as_slice() != children
+            {
+                return None;
+            }
+            w.clone()
+        };
+        if !self.children_styles_clean(children, &found.styles) {
+            return None;
+        }
+        Some(found)
+    }
+
     fn subtree_has_wrap_axis(&self, root: ElementId, axis: Axis) -> bool {
         let axis_u8 = match axis {
             Axis::Horizontal => 0,
             Axis::Vertical => 1,
         };
-        let key = (root.index, root.generation, axis_u8);
-        if let Some(hit) = self.inner.wrap_cache.borrow().get(&key).copied() {
+        if let Some(hit) = self.wrap_cached(root, axis_u8) {
             return hit;
         }
         // Lazily seeded stack: a childless element (the bulk of a long list)
@@ -3971,13 +4519,12 @@ impl Runtime {
                 }
             }
         }
-        self.inner.wrap_cache.borrow_mut().insert(key, found);
+        self.wrap_store(root, axis_u8, found);
         found
     }
 
     fn subtree_redistributes(&self, root: ElementId) -> bool {
-        let key = (root.index, root.generation, 2u8);
-        if let Some(hit) = self.inner.wrap_cache.borrow().get(&key).copied() {
+        if let Some(hit) = self.wrap_cached(root, 2) {
             return hit;
         }
         // Lazily seeded stack: a childless element (the bulk of a long list)
@@ -4008,22 +4555,22 @@ impl Runtime {
                 }
             }
         }
-        self.inner.wrap_cache.borrow_mut().insert(key, found);
+        self.wrap_store(root, 2, found);
         found
     }
 
     fn constrained_cross(
         &self,
         child: ElementId,
+        cs: &LayoutStyle,
         container_axis: Axis,
         allocated_main: f32,
         avail_cross: f32,
         ctx: &mut LayoutCtx,
     ) -> f32 {
-        if self.view_rc(child).is_none() {
+        if !self.has_view(child) {
             return 0.0;
         }
-        let cs = self.child_layout_style(child);
 
         let margin_main = cs.margin_main(container_axis);
         let allocated = (allocated_main - margin_main).max(0.0);
@@ -4054,76 +4601,72 @@ impl Runtime {
         }
     }
 
-    fn child_limits_full(&self, child: ElementId, axis: Axis) -> (f32, f32, f32, f32, f32) {
-        match self.view_rc(child) {
-            Some(_v) => {
-                let cs = self.child_layout_style(child);
-                let margin_main = cs.margin_main(axis);
-                let margin_cross = cs.margin_cross(axis);
-                let px_floor_main = match axis {
-                    Axis::Horizontal => match cs.width {
-                        Length::Px(w) => w.max(0.0),
-                        _ => 0.0,
-                    },
-                    Axis::Vertical => match cs.height {
-                        Length::Px(h) => h.max(0.0),
-                        _ => 0.0,
-                    },
-                };
-                let px_floor_cross = match axis {
-                    Axis::Horizontal => match cs.height {
-                        Length::Px(h) => h.max(0.0),
-                        _ => 0.0,
-                    },
-                    Axis::Vertical => match cs.width {
-                        Length::Px(w) => w.max(0.0),
-                        _ => 0.0,
-                    },
-                };
-                let (min_c, max_c) = match axis {
-                    Axis::Horizontal => (cs.min_height, cs.max_height),
-                    Axis::Vertical => (cs.min_width, cs.max_width),
-                };
-                let min_c = {
-                    let m = if min_c.is_finite() {
-                        min_c.max(0.0)
-                    } else {
-                        0.0
-                    };
-                    m.max(px_floor_cross)
-                };
-                let max_c = if max_c.is_nan() {
-                    f32::INFINITY
-                } else if max_c.is_infinite() {
-                    if max_c > 0.0 { f32::INFINITY } else { 0.0 }
-                } else {
-                    max_c.max(0.0)
-                };
-                (
-                    cs.min_main(axis).max(px_floor_main) + margin_main,
-                    cs.max_main(axis) + margin_main,
-                    min_c + margin_cross,
-                    max_c + margin_cross,
-                    cs.flex_shrink_weight(),
-                )
-            }
-            None => (0.0, f32::INFINITY, 0.0, f32::INFINITY, 1.0),
-        }
+    fn child_limits_full(cs: &LayoutStyle, axis: Axis) -> (f32, f32, f32, f32, f32) {
+        let cs = *cs;
+        let margin_main = cs.margin_main(axis);
+        let margin_cross = cs.margin_cross(axis);
+        let px_floor_main = match axis {
+            Axis::Horizontal => match cs.width {
+                Length::Px(w) => w.max(0.0),
+                _ => 0.0,
+            },
+            Axis::Vertical => match cs.height {
+                Length::Px(h) => h.max(0.0),
+                _ => 0.0,
+            },
+        };
+        let px_floor_cross = match axis {
+            Axis::Horizontal => match cs.height {
+                Length::Px(h) => h.max(0.0),
+                _ => 0.0,
+            },
+            Axis::Vertical => match cs.width {
+                Length::Px(w) => w.max(0.0),
+                _ => 0.0,
+            },
+        };
+        let (min_c, max_c) = match axis {
+            Axis::Horizontal => (cs.min_height, cs.max_height),
+            Axis::Vertical => (cs.min_width, cs.max_width),
+        };
+        let min_c = {
+            let m = if min_c.is_finite() {
+                min_c.max(0.0)
+            } else {
+                0.0
+            };
+            m.max(px_floor_cross)
+        };
+        let max_c = if max_c.is_nan() {
+            f32::INFINITY
+        } else if max_c.is_infinite() {
+            if max_c > 0.0 { f32::INFINITY } else { 0.0 }
+        } else {
+            max_c.max(0.0)
+        };
+        (
+            cs.min_main(axis).max(px_floor_main) + margin_main,
+            cs.max_main(axis) + margin_main,
+            min_c + margin_cross,
+            max_c + margin_cross,
+            cs.flex_shrink_weight(),
+        )
     }
 
     fn child_layout_info_full(
         &self,
         child: ElementId,
+        cs: &LayoutStyle,
         cstyle: &ContainerStyle,
         avail_main: f32,
         avail_cross: f32,
         flex_extra: f32,
         ctx: &mut LayoutCtx,
     ) -> (f32, f32, f32, f32, f32, f32) {
-        if self.view_rc(child).is_none() {
+        if !self.has_view(child) {
             return (0.0, 0.0, 1.0, 0.0, 0.0, f32::INFINITY);
         }
-        let cs = self.child_layout_style(child);
+        let cs = *cs;
         let (main_len, cross_len) = match cstyle.axis {
             Axis::Horizontal => (cs.width, cs.height),
             Axis::Vertical => (cs.height, cs.width),
@@ -4205,7 +4748,7 @@ impl Runtime {
         grow_basis = grow;
         let shrink = cs.flex_shrink_weight();
 
-        let (mut mn, mx, _, _, _) = self.child_limits_full(child, cstyle.axis);
+        let (mut mn, mx, _, _, _) = Self::child_limits_full(&cs, cstyle.axis);
         let margin_main = cs.margin_main(cstyle.axis);
         let margin_cross = cs.margin_cross(cstyle.axis);
         let (base, cross) = match cstyle.axis {
@@ -4340,7 +4883,14 @@ impl Runtime {
         placements: &[GridPlacement],
         inner_avail: Size,
         ctx: &mut LayoutCtx,
-    ) -> (Vec<f32>, Vec<f32>, Vec<(usize, usize, usize, usize)>, usize) {
+    ) -> (
+        Vec<f32>,
+        Vec<f32>,
+        Vec<(usize, usize, usize, usize)>,
+        usize,
+        Vec<Option<Size>>,
+        Vec<LayoutStyle>,
+    ) {
         let ncols = grid.columns.len().max(1);
         let cells = self.grid_cells(children, grid, placements);
         let nrows_needed = cells
@@ -4371,10 +4921,27 @@ impl Runtime {
                 )
             });
         if tracks_fixed && inner_avail.width.is_finite() && inner_avail.height.is_finite() {
-            return (content_col, content_row, cells, nrows_needed);
+            // Styles are still collected: they are the scratch snapshot
+            // arrange validates against.
+            let styles: Vec<LayoutStyle> = children
+                .iter()
+                .map(|&c| self.child_layout_style(c))
+                .collect();
+            return (
+                content_col,
+                content_row,
+                cells,
+                nrows_needed,
+                vec![None; children.len()],
+                styles,
+            );
         }
 
+        let mut child_sizes: Vec<Option<Size>> = vec![None; children.len()];
+        let mut styles: Vec<LayoutStyle> = Vec::with_capacity(children.len());
         for (i, &child) in children.iter().enumerate() {
+            let style = self.child_layout_style(child);
+            styles.push(style);
             let (col, row, cs, _rs) = cells[i];
             if cs == 0 {
                 continue;
@@ -4400,7 +4967,7 @@ impl Runtime {
                 ctx,
             );
 
-            let style = self.child_layout_style(child);
+            child_sizes[i] = Some(m);
             let outer = style.outer_size(m);
             content_col[col] = content_col[col].max(outer.width);
             if row < content_row.len() {
@@ -4408,7 +4975,14 @@ impl Runtime {
             }
         }
 
-        (content_col, content_row, cells, nrows_needed)
+        (
+            content_col,
+            content_row,
+            cells,
+            nrows_needed,
+            child_sizes,
+            styles,
+        )
     }
 
     fn grid_rows(grid: &GridStyle, nrows_needed: usize) -> Vec<Track> {
@@ -4419,13 +4993,14 @@ impl Runtime {
 
     fn measure_grid(
         &self,
+        el: ElementId,
         children: &[ElementId],
         grid: &GridStyle,
         placements: &[GridPlacement],
         inner_avail: Size,
         ctx: &mut LayoutCtx,
     ) -> (f32, f32) {
-        let (content_col, content_row, _cells, nrows_needed) =
+        let (content_col, content_row, cells, nrows_needed, child_sizes, styles) =
             self.grid_content_sizes(children, grid, placements, inner_avail, ctx);
         let widths = resolve_tracks(
             &grid.columns,
@@ -4438,14 +5013,33 @@ impl Runtime {
 
         let gaps_x = grid.column_gap * widths.len().saturating_sub(1) as f32;
         let gaps_y = grid.row_gap * heights.len().saturating_sub(1) as f32;
-        (
+        let total = (
             widths.iter().sum::<f32>() + gaps_x,
             heights.iter().sum::<f32>() + gaps_y,
-        )
+        );
+        let xs = track_offsets(&widths, grid.column_gap);
+        let ys = track_offsets(&heights, grid.row_gap);
+        self.inner.layout_scratch.borrow_mut().insert(
+            el,
+            LayoutScratch::Grid(GridScratch {
+                epoch: self.inner.layout_epoch.get(),
+                avail: inner_avail,
+                children: children.to_vec(),
+                styles,
+                cells,
+                child_sizes,
+                widths,
+                heights,
+                xs,
+                ys,
+            }),
+        );
+        total
     }
 
     fn measure_wrap(
         &self,
+        el: ElementId,
         children: &[ElementId],
         wstyle: &WrapStyle,
         inner_avail: Size,
@@ -4455,7 +5049,7 @@ impl Runtime {
             Axis::Horizontal => inner_avail.width,
             Axis::Vertical => inner_avail.height,
         };
-        let (mains, crosses, _) = self.wrap_child_sizes(children, wstyle, ctx);
+        let (mains, crosses, ids, styles) = self.wrap_child_sizes(children, wstyle, ctx);
         let lines = wstyle.lines(&mains, avail_main);
 
         let mut main_max = 0.0_f32;
@@ -4477,10 +5071,25 @@ impl Runtime {
             cross_total += line_cross;
         }
 
-        match wstyle.axis {
+        let total = match wstyle.axis {
             Axis::Horizontal => (main_max, cross_total),
             Axis::Vertical => (cross_total, main_max),
-        }
+        };
+        self.inner.layout_scratch.borrow_mut().insert(
+            el,
+            LayoutScratch::Wrap(WrapScratch {
+                epoch: self.inner.layout_epoch.get(),
+                axis: wstyle.axis,
+                avail_main,
+                children: children.to_vec(),
+                styles,
+                mains,
+                crosses,
+                ids,
+                lines,
+            }),
+        );
+        total
     }
 
     fn measure_masonry(
@@ -4548,12 +5157,15 @@ impl Runtime {
         children: &[ElementId],
         wstyle: &WrapStyle,
         ctx: &mut LayoutCtx,
-    ) -> (Vec<f32>, Vec<f32>, Vec<ElementId>) {
+    ) -> (Vec<f32>, Vec<f32>, Vec<ElementId>, Vec<LayoutStyle>) {
         let mut mains = Vec::with_capacity(children.len());
         let mut crosses = Vec::with_capacity(children.len());
         let mut ids = Vec::with_capacity(children.len());
+        let mut styles: Vec<LayoutStyle> = Vec::with_capacity(children.len());
         for &child in children {
-            if self.child_layout_style(child).is_absolute() {
+            let cs = self.child_layout_style(child);
+            styles.push(cs);
+            if cs.is_absolute() {
                 continue;
             }
             let m = self.measure(
@@ -4564,7 +5176,6 @@ impl Runtime {
                 },
                 ctx,
             );
-            let cs = self.child_layout_style(child);
             let (main, cross) = match wstyle.axis {
                 Axis::Horizontal => (
                     m.width + cs.margin.horizontal_sum(),
@@ -4579,15 +5190,39 @@ impl Runtime {
             crosses.push(cross.max(0.0));
             ids.push(child);
         }
-        (mains, crosses, ids)
+        (mains, crosses, ids, styles)
     }
 
     fn arrange(&self, el: ElementId, rect: Rect, ctx: &mut LayoutCtx) {
+        let rect = self.mirrored_placement(rect);
         if std::panic::catch_unwind(AssertUnwindSafe(|| self.arrange_inner(el, rect, ctx))).is_err()
         {
             let type_name = self.type_name_of(el).unwrap_or_else(|| "?".into());
             self.record_error(el, type_name, "arrange panicked".to_string());
         }
+    }
+
+    /// Mirrors a child rectangle inside the parent's content box when the
+    /// active direction is RTL.
+    ///
+    /// Layout resolves every position left-to-right; mirroring the final
+    /// rectangle is equivalent to reversing the flow order and swapping
+    /// start/end margins, and it covers flex, wrap, grid, dock and absolute
+    /// placement with one rule.
+    fn mirrored_placement(&self, rect: Rect) -> Rect {
+        if !self.inner.direction.get().is_rtl() {
+            return rect;
+        }
+        let Some(frame) = self.inner.mirror_frame.get() else {
+            return rect;
+        };
+        let offset = rect.left() - frame.left();
+        Rect::from_xywh(
+            frame.left() + (frame.size.width - offset - rect.size.width),
+            rect.top(),
+            rect.size.width,
+            rect.size.height,
+        )
     }
 
     fn arrange_inner(&self, el: ElementId, rect: Rect, ctx: &mut LayoutCtx) {
@@ -4596,26 +5231,47 @@ impl Runtime {
             e.laid_out.set(true);
         }
 
-        if let Some(v) = self.view_rc(el)
-            && v.arrange_override_erased(self, el, rect, ctx)
-        {
+        let style = self.child_layout_style(el);
+        let outer = self.inner.direction.get();
+        let direction = style.direction.unwrap_or(outer);
+        self.inner.direction.set(direction);
+        let mut padding = style.padding;
+        if direction.is_rtl() {
+            // Start/end padding follows the writing direction.
+            std::mem::swap(&mut padding.left, &mut padding.right);
+        }
+        let content = Rect::from_xywh(
+            rect.left() + padding.left,
+            rect.top() + padding.top,
+            (rect.size.width - padding.horizontal_sum()).max(0.0),
+            (rect.size.height - padding.vertical_sum()).max(0.0),
+        );
+        let previous_frame = self.inner.mirror_frame.replace(Some(content));
+        self.arrange_content(el, rect, content, ctx);
+        self.inner.mirror_frame.set(previous_frame);
+        self.inner.direction.set(outer);
+        if let Some(e) = self.inner.arena.borrow().get(el) {
+            e.direction.set(direction);
+        }
+    }
+
+    fn arrange_content(&self, el: ElementId, rect: Rect, content: Rect, ctx: &mut LayoutCtx) {
+        let Some(v) = self.view_rc(el) else { return };
+        if v.arrange_override_erased(self, el, rect, ctx) {
             return;
         }
-
-        let Some(v) = self.view_rc(el) else { return };
-        let style = self.child_layout_style(el);
-        let content = Rect::from_xywh(
-            rect.left() + style.padding.left,
-            rect.top() + style.padding.top,
-            (rect.size.width - style.padding.horizontal_sum()).max(0.0),
-            (rect.size.height - style.padding.vertical_sum()).max(0.0),
-        );
+        // Childless elements (every leaf) have no content to arrange: each
+        // layout-kind branch below no-ops on an empty child list, so skip
+        // the five kind probes for the bulk of a tree.
+        if self.children_len(el) == 0 {
+            return;
+        }
 
         if let Some(gstyle) = v.grid() {
             let children = self.children(el);
             if !children.is_empty() {
                 let placements = v.grid_placements().unwrap_or_default();
-                self.arrange_grid(&children, &gstyle, &placements, content, ctx);
+                self.arrange_grid(el, &children, &gstyle, &placements, content, ctx);
             } else {
                 for &child in &self.children(el) {
                     if self.child_layout_style(child).is_absolute() {
@@ -4637,7 +5293,7 @@ impl Runtime {
         if let Some(wstyle) = v.wrap() {
             let children = self.children(el);
             if !children.is_empty() {
-                self.arrange_wrap(&children, &wstyle, content, ctx);
+                self.arrange_wrap(el, &children, &wstyle, content, ctx);
             }
             return;
         }
@@ -4654,7 +5310,7 @@ impl Runtime {
             let children = self.children(el);
             if !children.is_empty() {
                 let flex = v.flex_weights().unwrap_or_default();
-                self.arrange_children(&children, &cstyle, content, &flex, ctx);
+                self.arrange_children(el, &children, &cstyle, content, &flex, ctx);
                 return;
             }
         }
@@ -4735,7 +5391,7 @@ impl Runtime {
                 );
             } else if !flow.is_empty() {
                 let cs = ContainerStyle::new(Axis::Vertical, 0.0);
-                self.arrange_children(&flow, &cs, content, &[], ctx);
+                self.arrange_children(el, &flow, &cs, content, &[], ctx);
             }
             for &child in &children {
                 if self.child_layout_style(child).is_absolute() {
@@ -4747,6 +5403,7 @@ impl Runtime {
 
     fn arrange_wrap(
         &self,
+        el: ElementId,
         children: &[ElementId],
         wstyle: &WrapStyle,
         content: Rect,
@@ -4756,8 +5413,30 @@ impl Runtime {
             Axis::Horizontal => content.size.width,
             Axis::Vertical => content.size.height,
         };
-        let (mains, crosses, ids) = self.wrap_child_sizes(children, wstyle, ctx);
-        let lines = wstyle.lines(&mains, avail_main);
+        let flow_styles: Option<Vec<LayoutStyle>>;
+        let (mains, crosses, ids, lines) =
+            if let Some(w) = self.wrap_scratch(el, children, wstyle.axis, avail_main) {
+                // Flow styles in `ids` order, from the validated snapshot.
+                flow_styles = Some(
+                    w.styles
+                        .iter()
+                        .copied()
+                        .filter(|cs| !cs.is_absolute())
+                        .collect(),
+                );
+                (w.mains, w.crosses, w.ids, w.lines)
+            } else {
+                let (mains, crosses, ids, styles) = self.wrap_child_sizes(children, wstyle, ctx);
+                flow_styles = Some(
+                    styles
+                        .iter()
+                        .copied()
+                        .filter(|cs| !cs.is_absolute())
+                        .collect(),
+                );
+                let lines = wstyle.lines(&mains, avail_main);
+                (mains, crosses, ids, lines)
+            };
         let (main_gap, cross_gap) = (wstyle.main_gap(), wstyle.cross_gap());
 
         let mut cross_cursor = 0.0_f32;
@@ -4772,7 +5451,12 @@ impl Runtime {
                 if i > start {
                     main_cursor += main_gap;
                 }
-                let cs = self.child_layout_style(child);
+                // Styles were fetched during the gather/scratch validation
+                // above; reuse them in flow order.
+                let cs = flow_styles
+                    .as_ref()
+                    .and_then(|styles| styles.get(i).copied())
+                    .unwrap_or_else(|| self.child_layout_style(child));
                 let (m_main_start, m_main_end, m_cross_start, m_cross_end) = match wstyle.axis {
                     Axis::Horizontal => (
                         cs.margin.left,
@@ -4922,6 +5606,7 @@ impl Runtime {
 
     fn arrange_children(
         &self,
+        el: ElementId,
         children: &[ElementId],
         cstyle: &ContainerStyle,
         content: Rect,
@@ -4929,15 +5614,25 @@ impl Runtime {
         ctx: &mut LayoutCtx,
     ) {
         if cstyle.wrap {
-            let flow_idx: Vec<usize> = children
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| !self.child_layout_style(**c).is_absolute())
-                .map(|(i, _)| i)
-                .collect();
-            self.arrange_children_wrapped(children, &flow_idx, cstyle, content, flex, ctx);
+            let (avail_main, avail_cross) = match cstyle.axis {
+                Axis::Horizontal => (content.size.width, content.size.height),
+                Axis::Vertical => (content.size.height, content.size.width),
+            };
+            if let Some((infos, _cut)) =
+                self.flex_scratch(el, children, cstyle.axis, true, avail_main, avail_cross)
+            {
+                self.arrange_children_wrapped_infos(infos, cstyle, content, ctx);
+            } else {
+                let flow_idx: Vec<usize> = children
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| !self.child_layout_style(**c).is_absolute())
+                    .map(|(i, _)| i)
+                    .collect();
+                self.arrange_children_wrapped(children, &flow_idx, cstyle, content, flex, ctx);
+            }
         } else {
-            self.arrange_children_linear(children, cstyle, content, flex, ctx);
+            self.arrange_children_linear(el, children, cstyle, content, flex, ctx);
         }
 
         for &child in children {
@@ -5017,6 +5712,7 @@ impl Runtime {
 
     fn arrange_children_linear(
         &self,
+        el: ElementId,
         children: &[ElementId],
         cstyle: &ContainerStyle,
         content: Rect,
@@ -5033,27 +5729,48 @@ impl Runtime {
         let cull = Self::can_cull_main_axis(avail_main);
         let mut infos: Vec<(ElementId, f32, f32, f32, f32, f32, f32, LayoutStyle)> =
             Vec::with_capacity(children.len().min(256));
-        let mut used_outer = 0.0_f32;
         let mut cut = None;
-        let mut shrinkable = false;
-        for (orig, &child) in children.iter().enumerate() {
-            let extra = flex.get(orig).copied().unwrap_or(0.0);
-            let cs = self.child_layout_style(child);
-            if cs.is_absolute() {
-                continue;
-            }
-            let (base, grow, shrink, cross, mn, mx) =
-                self.child_layout_info_full(child, cstyle, avail_main, avail_cross, extra, ctx);
-            let fixed = Self::cullable_main(&cs, cstyle.axis, base, mn);
-            shrinkable |= !fixed;
-            if !infos.is_empty() {
-                used_outer += cstyle.gap;
-            }
-            used_outer += base;
-            infos.push((child, base, grow, shrink, cross, mn, mx, cs));
-            if cull && !shrinkable && used_outer > avail_main && fixed {
-                cut = Some(orig + 1);
-                break;
+        if let Some((finfos, fcut)) =
+            self.flex_scratch(el, children, cstyle.axis, false, avail_main, avail_cross)
+        {
+            infos = finfos
+                .into_iter()
+                .map(|i| {
+                    (
+                        i.child, i.base, i.grow, i.shrink, i.cross, i.min, i.max, i.cs,
+                    )
+                })
+                .collect();
+            cut = fcut;
+        } else {
+            let mut used_outer = 0.0_f32;
+            let mut shrinkable = false;
+            for (orig, &child) in children.iter().enumerate() {
+                let extra = flex.get(orig).copied().unwrap_or(0.0);
+                let cs = self.child_layout_style(child);
+                if cs.is_absolute() {
+                    continue;
+                }
+                let (base, grow, shrink, cross, mn, mx) = self.child_layout_info_full(
+                    child,
+                    &cs,
+                    cstyle,
+                    avail_main,
+                    avail_cross,
+                    extra,
+                    ctx,
+                );
+                let fixed = Self::cullable_main(&cs, cstyle.axis, base, mn);
+                shrinkable |= !fixed;
+                if !infos.is_empty() {
+                    used_outer += cstyle.gap;
+                }
+                used_outer += base;
+                infos.push((child, base, grow, shrink, cross, mn, mx, cs));
+                if cull && !shrinkable && used_outer > avail_main && fixed {
+                    cut = Some(orig + 1);
+                    break;
+                }
             }
         }
         if let Some(cut) = cut {
@@ -5091,7 +5808,15 @@ impl Runtime {
         if avail_main.is_finite() {
             for info in infos.iter_mut() {
                 if self.subtree_has_wrap_axis(info.0, cstyle.axis) {
-                    info.4 = self.constrained_cross(info.0, cstyle.axis, info.1, avail_cross, ctx);
+                    let info_cs = info.7;
+                    info.4 = self.constrained_cross(
+                        info.0,
+                        &info_cs,
+                        cstyle.axis,
+                        info.1,
+                        avail_cross,
+                        ctx,
+                    );
                 }
             }
         }
@@ -5138,7 +5863,7 @@ impl Runtime {
                 Axis::Horizontal => (cs.margin.left, cs.margin.top),
                 Axis::Vertical => (cs.margin.top, cs.margin.left),
             };
-            let (cross_off, cross_size) = self.place_cross(child, cstyle, cross, avail_cross);
+            let (cross_off, cross_size) = self.place_cross(child, &cs, cstyle, cross, avail_cross);
             let shift = Self::indent_cross_shift(&cs, cstyle.axis, avail_cross);
             let baseline_shift = if baseline_aligned[i] {
                 (max_baseline - baselines[i]).max(0.0)
@@ -5194,16 +5919,74 @@ impl Runtime {
         let mut crosses = Vec::with_capacity(n);
         let mut items = Vec::with_capacity(n);
         let mut ids = Vec::with_capacity(n);
+        let mut styles = Vec::with_capacity(n);
         for &orig in flow_idx {
             let child = children[orig];
             let extra = flex.get(orig).copied().unwrap_or(0.0);
-            let (base, grow, shrink, cross, mn, mx) =
-                self.child_layout_info_full(child, cstyle, avail_main, avail_cross, extra, ctx);
+            let cs = self.child_layout_style(child);
+            let (base, grow, shrink, cross, mn, mx) = self.child_layout_info_full(
+                child,
+                &cs,
+                cstyle,
+                avail_main,
+                avail_cross,
+                extra,
+                ctx,
+            );
             ids.push(child);
+            styles.push(cs);
             bases.push(base);
             crosses.push(cross);
             items.push(FlexItem::new(base, grow, shrink, mn, mx));
         }
+        self.arrange_wrapped_lines(cstyle, content, ctx, ids, styles, bases, crosses, items);
+    }
+
+    /// Wrapped placement from flex infos captured during measure (see
+    /// [`FlexScratch`]); skips the per-child measure/style gather.
+    fn arrange_children_wrapped_infos(
+        &self,
+        infos: Vec<FlexInfo>,
+        cstyle: &ContainerStyle,
+        content: Rect,
+        ctx: &mut LayoutCtx,
+    ) {
+        let mut ids = Vec::with_capacity(infos.len());
+        let mut styles = Vec::with_capacity(infos.len());
+        let mut bases = Vec::with_capacity(infos.len());
+        let mut crosses = Vec::with_capacity(infos.len());
+        let mut items = Vec::with_capacity(infos.len());
+        for info in infos {
+            ids.push(info.child);
+            styles.push(info.cs);
+            bases.push(info.base);
+            crosses.push(info.cross);
+            items.push(FlexItem::new(
+                info.base,
+                info.grow,
+                info.shrink,
+                info.min,
+                info.max,
+            ));
+        }
+        self.arrange_wrapped_lines(cstyle, content, ctx, ids, styles, bases, crosses, items);
+    }
+
+    fn arrange_wrapped_lines(
+        &self,
+        cstyle: &ContainerStyle,
+        content: Rect,
+        ctx: &mut LayoutCtx,
+        ids: Vec<ElementId>,
+        styles: Vec<LayoutStyle>,
+        mut bases: Vec<f32>,
+        mut crosses: Vec<f32>,
+        items: Vec<FlexItem>,
+    ) {
+        let (avail_main, avail_cross) = match cstyle.axis {
+            Axis::Horizontal => (content.size.width, content.size.height),
+            Axis::Vertical => (content.size.height, content.size.width),
+        };
         let lines = wrap_lines(&bases, avail_main, cstyle.gap);
 
         let mut line_crosses: Vec<f32> = Vec::with_capacity(lines.len());
@@ -5222,8 +6005,14 @@ impl Runtime {
             if avail_main.is_finite() {
                 for k in s..e {
                     if self.subtree_has_wrap_axis(ids[k], cstyle.axis) {
-                        crosses[k] =
-                            self.constrained_cross(ids[k], cstyle.axis, bases[k], avail_cross, ctx);
+                        crosses[k] = self.constrained_cross(
+                            ids[k],
+                            &styles[k],
+                            cstyle.axis,
+                            bases[k],
+                            avail_cross,
+                            ctx,
+                        );
                     }
                 }
             }
@@ -5263,13 +6052,13 @@ impl Runtime {
                     cursor += cstyle.gap + gap_step;
                 }
                 let child = ids[k];
-                let cs = self.child_layout_style(child);
+                let cs = styles[k];
                 let margin_main_start = match cstyle.axis {
                     Axis::Horizontal => cs.margin.left,
                     Axis::Vertical => cs.margin.top,
                 };
                 let (cross_off, cross_size) =
-                    self.place_cross(child, cstyle, crosses[k], line_cross);
+                    self.place_cross(child, &cs, cstyle, crosses[k], line_cross);
                 let base_inner = (bases[k] - cs.margin_main(cstyle.axis)).max(0.0);
                 let (rx, ry, rw, rh) = match cstyle.axis {
                     Axis::Horizontal => (
@@ -5298,27 +6087,42 @@ impl Runtime {
 
     fn arrange_grid(
         &self,
+        el: ElementId,
         children: &[ElementId],
         grid: &GridStyle,
         placements: &[GridPlacement],
         content: Rect,
         ctx: &mut LayoutCtx,
     ) {
-        let (content_col, content_row, cells, nrows_needed) =
-            self.grid_content_sizes(children, grid, placements, content.size, ctx);
-        let widths = resolve_tracks(
-            &grid.columns,
-            &content_col,
-            content.size.width,
-            grid.column_gap,
-        );
-        let rows = Self::grid_rows(grid, nrows_needed);
-        let heights = resolve_tracks(&rows, &content_row, content.size.height, grid.row_gap);
-        let xs = track_offsets(&widths, grid.column_gap);
-        let ys = track_offsets(&heights, grid.row_gap);
+        let mut stored_styles: Option<Vec<LayoutStyle>> = None;
+        let (cells, widths, heights, xs, ys, child_sizes) = if let Some(g) =
+            self.grid_scratch(el, children, content.size)
+        {
+            stored_styles = Some(g.styles.clone());
+            (g.cells, g.widths, g.heights, g.xs, g.ys, g.child_sizes)
+        } else {
+            let (content_col, content_row, cells, nrows_needed, child_sizes, _styles) =
+                self.grid_content_sizes(children, grid, placements, content.size, ctx);
+            let widths = resolve_tracks(
+                &grid.columns,
+                &content_col,
+                content.size.width,
+                grid.column_gap,
+            );
+            let rows = Self::grid_rows(grid, nrows_needed);
+            let heights = resolve_tracks(&rows, &content_row, content.size.height, grid.row_gap);
+            let xs = track_offsets(&widths, grid.column_gap);
+            let ys = track_offsets(&heights, grid.row_gap);
+            (cells, widths, heights, xs, ys, child_sizes)
+        };
 
         for (i, &child) in children.iter().enumerate() {
-            let cs = self.child_layout_style(child);
+            // On a scratch hit the styles were just validated against the
+            // live ones; reuse them instead of fetching again.
+            let cs = stored_styles
+                .as_ref()
+                .and_then(|styles| styles.get(i).copied())
+                .unwrap_or_else(|| self.child_layout_style(child));
             if cs.is_absolute() {
                 self.arrange_absolute(child, content, ctx);
                 continue;
@@ -5336,15 +6140,20 @@ impl Runtime {
                 .map(|r| heights[r])
                 .sum::<f32>()
                 + grid.row_gap * row_span.saturating_sub(1) as f32;
-            let col_max = self.track_cap(grid.columns.get(col), content.size.width);
-            let m = self.measure(
-                child,
-                Constraints {
-                    min: Size::ZERO,
-                    max: Size::new(col_max, f32::INFINITY),
-                },
-                ctx,
-            );
+            let m = match child_sizes.get(i).copied().flatten() {
+                Some(s) => s,
+                None => {
+                    let col_max = self.track_cap(grid.columns.get(col), content.size.width);
+                    self.measure(
+                        child,
+                        Constraints {
+                            min: Size::ZERO,
+                            max: Size::new(col_max, f32::INFINITY),
+                        },
+                        ctx,
+                    )
+                }
+            };
             let eff_h = cs.effective_align(grid.align_items);
             let eff_w = cs.effective_align(grid.justify_items);
 
@@ -5444,8 +6253,12 @@ impl Runtime {
 
         let mut cw = 0.0_f32;
         let mut ch = 0.0_f32;
-        for &i in order.iter().rev() {
+        // In forward order the gap test is `pos + 1 < n`; in this reversed
+        // enumeration the forward-last item comes first, so the test is
+        // simply `rev_pos > 0` — no `position()` scan per child.
+        for (rev_pos, &i) in order.iter().rev().enumerate() {
             let m = measured[i];
+            let has_next = rev_pos > 0;
             match resolve_dock(&dstyle.docks, dstyle.last_child_fill, dstyle.ordered, i, n) {
                 Dock::Fill => {
                     cw = cw.max(m.width);
@@ -5453,8 +6266,7 @@ impl Runtime {
                 }
                 Dock::Left | Dock::Right => {
                     cw += thick[i];
-
-                    if order.iter().position(|&x| x == i).unwrap_or(0) + 1 < n {
+                    if has_next {
                         cw += gap;
                     }
                     ch = ch.max(m.height);
@@ -5462,7 +6274,7 @@ impl Runtime {
                 Dock::Top | Dock::Bottom => {
                     cw = cw.max(m.width);
                     ch += thick[i];
-                    if order.iter().position(|&x| x == i).unwrap_or(0) + 1 < n {
+                    if has_next {
                         ch += gap;
                     }
                 }
@@ -5816,14 +6628,15 @@ impl Runtime {
     fn place_cross(
         &self,
         child: ElementId,
+        cs: &LayoutStyle,
         cstyle: &ContainerStyle,
         cross: f32,
         avail_cross: f32,
     ) -> (f32, f32) {
-        if self.view_rc(child).is_none() {
+        if !self.has_view(child) {
             return (0.0, 0.0);
         }
-        let cs = self.child_layout_style(child);
+        let cs = *cs;
         let eff = cs.effective_align(cstyle.align);
         let (m_start, m_end) = match cstyle.axis {
             Axis::Horizontal => (cs.margin.top, cs.margin.bottom),
@@ -6387,6 +7200,17 @@ impl Runtime {
         }
     }
 
+    /// Whether the element has a view, without cloning its `Rc` — the hot
+    /// layout loops only need the existence bit.
+    fn has_view(&self, id: ElementId) -> bool {
+        self.inner
+            .arena
+            .borrow()
+            .get(id)
+            .and_then(|e| e.view.as_ref())
+            .is_some()
+    }
+
     fn view_rc(&self, id: ElementId) -> Option<Rc<dyn ErasedView>> {
         self.inner.arena.borrow().get(id)?.view.clone()
     }
@@ -6418,7 +7242,8 @@ impl Runtime {
             // Clear in place instead of removing the entry: dropping the `Vec`
             // made every rebuilt element allocate a fresh one on the next
             // measure, once per visible cell and frame in an animated scene.
-            if let Some(entries) = measures.get_mut(&c)
+            if let Some(slot) = measure_slot(&mut measures, c)
+                && let Some(entries) = slot.entries_get(c)
                 && !entries.is_empty()
             {
                 entries.clear();
@@ -6444,12 +7269,9 @@ impl Runtime {
             index: slot,
             generation,
         };
-        let weak: Weak<Inner> = Rc::downgrade(&self.inner);
-        let watcher = Watcher::new(move || {
-            if let Some(inner) = weak.upgrade() {
-                inner.schedule(id);
-            }
-        });
+        // The watcher (an `Rc` + boxed closure) is allocated lazily in
+        // `rebind_reads`, only when the element actually reads a signal:
+        // purely static trees never allocate one per element.
         {
             let mut arena = self.inner.arena.borrow_mut();
             arena.slots[slot as usize] = Some(Element {
@@ -6457,12 +7279,13 @@ impl Runtime {
                 key,
                 children: Vec::new(),
                 view: Some(value),
-                watcher: Some(watcher),
+                watcher: None,
                 reads: ReadSet::empty(),
                 dirty: Dirty::empty(),
                 revision: 0,
                 rect: Cell::new(Rect::ZERO),
                 laid_out: Cell::new(true),
+                direction: Cell::new(Direction::Ltr),
             });
             if let Some(p) = parent
                 && let Some(pe) = arena.get_mut(p)
@@ -6482,11 +7305,13 @@ impl Runtime {
         self.invalidate_measure_chain(el);
         let v = value;
 
-        let type_name = v.type_name().to_string();
+        // The type name is only materialized on the panic paths below;
+        // allocating its `String` for every element of a cold mount was
+        // pure overhead on the happy path.
         let fail = |rt: &Self| {
             rt.rebind_reads(el, sequoia_reactive::ReadSet::empty());
             rt.truncate_children(el, 0);
-            rt.record_error(el, type_name.clone(), "body panicked".to_string());
+            rt.record_error(el, v.type_name().to_string(), "body panicked".to_string());
         };
 
         let overridden_res =
@@ -6539,7 +7364,11 @@ impl Runtime {
         let is_leaf = match std::panic::catch_unwind(AssertUnwindSafe(|| v.is_leaf())) {
             Ok(b) => b,
             Err(_) => {
-                self.record_error(el, type_name.clone(), "is_leaf panicked".to_string());
+                self.record_error(
+                    el,
+                    v.type_name().to_string(),
+                    "is_leaf panicked".to_string(),
+                );
                 false
             }
         };
@@ -6578,6 +7407,18 @@ impl Runtime {
                 })
                 .unwrap_or_default()
         };
+
+        // Fresh mount: nothing to reuse or unmount, so skip the key set and
+        // bucket map the general path builds per container.
+        if old.is_empty() {
+            let mut order: Vec<ElementId> = Vec::with_capacity(new.len());
+            for (key, view) in new {
+                order.push(self.mount_fresh_detached(unwrap_any(view), key));
+            }
+            self.invalidate_measure_chain(parent);
+            self.set_children(parent, order);
+            return;
+        }
 
         let new_keys: HashSet<u64> = new.iter().map(|(k, _)| *k).collect();
 
@@ -6654,16 +7495,16 @@ impl Runtime {
         if let Some(v) = self.view_rc(id) {
             self.build_with(id, v);
         }
-        if let Some(v) = self.view_rc(id) {
-            let type_name = v.type_name().to_string();
-            if std::panic::catch_unwind(AssertUnwindSafe(|| {
-                v.on_mount();
-            }))
-            .is_err()
-            {
-                self.record_error(id, type_name, "on_mount panicked".to_string());
-            }
+        if let Some(v) = self.view_rc(id)
+            && std::panic::catch_unwind(AssertUnwindSafe(|| v.on_mount())).is_err()
+        {
+            self.record_error(
+                id,
+                v.type_name().to_string(),
+                "on_mount panicked".to_string(),
+            );
         }
+        self.apply_autofocus(id);
         id
     }
 
@@ -6710,8 +7551,20 @@ impl Runtime {
                 e.reads.unbind(&w);
             }
             e.reads = reads;
-            if let Some(w) = e.watcher.clone() {
-                e.reads.bind(&w);
+            if !e.reads.is_empty() {
+                if e.watcher.is_none() {
+                    // First signal read by this element: create its watcher
+                    // now instead of at mount (see `alloc`).
+                    let weak: Weak<Inner> = Rc::downgrade(&self.inner);
+                    e.watcher = Some(Watcher::new(move || {
+                        if let Some(inner) = weak.upgrade() {
+                            inner.schedule(el);
+                        }
+                    }));
+                }
+                if let Some(w) = e.watcher.clone() {
+                    e.reads.bind(&w);
+                }
             }
         }
     }
@@ -6741,7 +7594,14 @@ impl Runtime {
         self.invalidate_measure_chain(id);
         // The arena slot can be reused, so drop the entry rather than leaving
         // an empty variant list behind for every generation of the slot.
-        self.inner.measures.borrow_mut().remove(&id);
+        {
+            let mut measures = self.inner.measures.borrow_mut();
+            if let Some(slot) = measure_slot(&mut measures, id)
+                && let Some(entries) = slot.entries_get(id)
+            {
+                entries.clear();
+            }
+        }
         let (parent, slot, view) = {
             let mut arena = self.inner.arena.borrow_mut();
             let Some(e) = arena.get_mut(id) else { return };
@@ -6768,7 +7628,14 @@ impl Runtime {
                 pe.children.remove(pos);
             }
         }
-        self.inner.measures.borrow_mut().remove(&id);
+        {
+            let mut measures = self.inner.measures.borrow_mut();
+            if let Some(slot) = measure_slot(&mut measures, id)
+                && let Some(entries) = slot.entries_get(id)
+            {
+                entries.clear();
+            }
+        }
         self.inner
             .live_anims
             .borrow_mut()
@@ -7477,5 +8344,50 @@ mod tests {
             "the slot is back after the panic"
         );
         assert_eq!(rt.state_count(), 1);
+    }
+
+    #[test]
+    fn rtl_mirrors_child_placement_and_swaps_padding() {
+        #[derive(Clone)]
+        struct Fixed(f32);
+
+        impl View for Fixed {
+            fn body(&self) -> impl View + 'static {
+                crate::Unit
+            }
+
+            fn layout_style(&self) -> LayoutStyle {
+                LayoutStyle {
+                    width: Length::px(self.0),
+                    height: Length::px(10.0),
+                    ..LayoutStyle::default()
+                }
+            }
+        }
+
+        let rt = Runtime::new();
+        rt.set_root_fill(true);
+        rt.mount(
+            crate::views::Row::new()
+                .padding_left(10.0)
+                .child(Fixed(30.0))
+                .child(Fixed(50.0)),
+        );
+        let mut text = TextSystem::new();
+        let bounds = Rect::from_xywh(0.0, 0.0, 200.0, 50.0);
+        rt.layout(bounds, &mut text);
+        let root = rt.root().unwrap();
+        let kids = rt.children(root);
+        let ltr: Vec<Rect> = kids.iter().map(|k| rt.rect_of(*k).unwrap()).collect();
+        assert!((ltr[0].left() - 10.0).abs() < 0.01);
+        assert!((ltr[1].left() - 40.0).abs() < 0.01);
+
+        rt.set_direction(Direction::Rtl);
+        rt.layout(bounds, &mut text);
+        let rtl: Vec<Rect> = kids.iter().map(|k| rt.rect_of(*k).unwrap()).collect();
+        // `padding_left` becomes the right padding, and the first child sits
+        // at the right edge of the content box.
+        assert!((rtl[0].left() - 160.0).abs() < 0.01, "{rtl:?}");
+        assert!((rtl[1].left() - 110.0).abs() < 0.01, "{rtl:?}");
     }
 }

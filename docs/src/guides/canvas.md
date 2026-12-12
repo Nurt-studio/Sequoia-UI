@@ -220,6 +220,44 @@ does not snap the draw callback, and the step is in local pixels even when a
 camera is set; use `Canvas::snap` or `Canvas::snap_point` yourself when you
 need world-space snapping.
 
+### Double-click and dynamic cursor
+
+The runtime synthesizes `PointerEvent::DoubleClick { count, .. }` after a
+press that lands within `DOUBLE_CLICK_MAX_INTERVAL_MS` (500 ms) and
+`DOUBLE_CLICK_MAX_DISTANCE` (5 px) of the previous press of the same button:
+
+```rust
+# use sequoia_ui::prelude::*;
+let cursor = Signal::new(CursorIcon::Grab);
+let canvas = Canvas::new()
+    .cursor(CursorIcon::Grab)
+    .cursor_live(cursor.clone().live())
+    .on_pointer(move |pos, event, ctx| {
+        match event {
+            PointerEvent::DoubleClick { count: 2, .. } => {
+                cursor.set(CursorIcon::Crosshair);
+                ctx.handled();
+            }
+            PointerEvent::Move { .. } => {
+                // Update the hover cursor from your hit testing.
+                cursor.set(CursorIcon::Grab);
+            }
+            _ => {}
+        }
+    });
+# let _ = canvas;
+```
+
+`cursor_live` accepts any `Live<CursorIcon>` (a signal converted with
+`.live()` works); it overrides the static `cursor` builder. Any view can
+also be wrapped with `.cursor_live(...)` from `LiveExt`.
+
+For wrapped text, `Painter::text_wrapped` draws word-wrapped text and
+returns the height used, `Painter::measure_wrapped` measures the laid-out
+block, and `Painter::shape_wrapped` exposes the shaped result for advanced
+layout. All three use the real shaping pipeline (font metrics, line
+breaking) instead of hand-measured string widths.
+
 ## Focus and keys
 
 A canvas is focusable by default and requests focus on a left-button press.
@@ -247,11 +285,12 @@ A binding fires only when both key and modifiers match exactly. The fallback
 `.focusable(false)` for purely decorative canvases so they do not take a Tab
 stop.
 
-`Canvas` has no accessible role or label. It is a pointer and key target, not
-a semantic control. For anything keyboard- or screen-reader-operable, expose
-the same actions through real widgets next to or above the canvas, and draw a
-visible focus indicator yourself. Canvas-drawn buttons are not buttons to
-assistive technology.
+`Canvas` is a pointer and key target, not a semantic control. Give it a
+label with `.accessibility_label("…")` so it appears in the accessibility
+tree as a `Group` node. For anything keyboard- or screen-reader-operable,
+expose the same actions through real widgets next to or above the canvas,
+and draw a visible focus indicator yourself. Canvas-drawn buttons are not
+buttons to assistive technology.
 
 ## Camera, grid, and level of detail
 
@@ -477,8 +516,10 @@ update a tracked `Signal` and paint again; the canvas should be dirty.
 ## Limits
 
 - `Canvas` is a leaf. It has no child layout and no focusable children.
-- A canvas has no built-in accessible role or label. Supply semantic controls
-  separately; canvas-drawn content is invisible to assistive technology.
+- A canvas has no built-in accessible role unless set with
+  `.accessibility_label(...)` (exposed as a `Group`); canvas-drawn content
+  itself is invisible to assistive technology. Supply semantic controls
+  separately.
 - There is no built-in zoom, pan, or selection model. Camera helpers are
   math utilities; implement gestures and undo yourself.
 - Paint callbacks should not allocate large temporary structures per frame.

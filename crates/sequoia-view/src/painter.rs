@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+use std::rc::Rc;
+
 use sequoia_core::{
     BrushStroke, Color, Fill, GradientKind, GradientStops, ImageSampling, ImageSource, Pixels,
     Point, Rect, Shadow, Size, SpanMask, StrokeSpace, TargetFormat, Transform, Vec2,
 };
-use sequoia_text::FontWeight;
+use sequoia_text::{FontWeight, ShapedText, WrapMode};
 
 use crate::paint_draw::crisp_axis_line;
 use crate::view::PaintCtx;
@@ -395,6 +397,69 @@ impl<'a, 'b> Painter<'a, 'b> {
     pub fn text_center_x(&mut self, text: &str, center_x: f32, top: f32, size: f32, color: Color) {
         let width = self.text_width(text, size);
         self.text_tl(text, Point::new(center_x - width * 0.5, top), size, color);
+    }
+
+    /// Shapes `text` wrapped to `max_width` (local coordinates,
+    /// transform scale applied), for advanced callers that need line
+    /// metrics or glyph runs via the shaped result.
+    pub fn shape_wrapped(&mut self, text: &str, size: f32, max_width: f32) -> Rc<ShapedText> {
+        let k = self.unit_scale();
+        let shaped_size = if k > 0.0 { size * k } else { size };
+        self.ctx.text.shape_wrapped(
+            text,
+            shaped_size.max(0.0),
+            FontWeight::NORMAL,
+            (max_width.max(0.0) * k) as f32,
+            WrapMode::Word,
+        )
+    }
+
+    /// Measures `text` wrapped to `max_width` (local coordinates):
+    /// returns `(width, height)` of the laid-out block.
+    pub fn measure_wrapped(&mut self, text: &str, size: f32, max_width: f32) -> (f32, f32) {
+        if text.is_empty() || !(size > 0.0) {
+            return (0.0, 0.0);
+        }
+        let k = self.unit_scale();
+        if k <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let shaped = self.shape_wrapped(text, size, max_width);
+        (shaped.width() / k, shaped.height() / k)
+    }
+
+    /// Draws `text` word-wrapped to `max_width` (local coordinates)
+    /// with its first line box at `top_left`. Returns the height used.
+    pub fn text_wrapped(
+        &mut self,
+        text: &str,
+        top_left: Point,
+        size: f32,
+        max_width: f32,
+        color: Color,
+    ) -> f32 {
+        if text.is_empty() || !(size > 0.0) || color.a <= 0.0 {
+            return 0.0;
+        }
+        let k = self.unit_scale();
+        if k <= 0.0 {
+            return 0.0;
+        }
+        let ascent_local = self.ctx.text_metrics(size * k).ascent / k;
+        let baseline = Point::new(top_left.x, top_left.y + ascent_local);
+        let g = self.to_global_point(baseline);
+        let shaped = self.shape_wrapped(text, size, max_width);
+        let height = shaped.height() / k;
+        self.ctx.draw_text_wrapped(
+            text,
+            (g.x, g.y),
+            size * k,
+            FontWeight::NORMAL,
+            max_width.max(0.0) * k,
+            WrapMode::Word,
+            color,
+        );
+        height
     }
 
     pub fn text_center(&mut self, rect: Rect, text: &str, size: f32, color: Color) {

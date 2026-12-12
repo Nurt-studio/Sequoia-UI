@@ -429,6 +429,12 @@ impl Container {
         self
     }
 
+    /// Makes the whole container subtree pointer-transparent.
+    pub fn hit_testable_subtree(mut self, on: bool) -> Self {
+        self.style = self.style.hit_testable_subtree(on);
+        self
+    }
+
     pub fn clip(mut self, clip: bool) -> Self {
         self.clip = clip;
         self

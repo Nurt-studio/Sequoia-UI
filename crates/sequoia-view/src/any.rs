@@ -69,6 +69,7 @@ pub(crate) trait ErasedView: 'static {
     fn hit_test_self_only_erased(&self) -> bool;
     fn test_id_erased(&self) -> Option<String>;
     fn focusable_erased(&self) -> bool;
+    fn autofocus_erased(&self) -> bool;
     fn focus_trap_erased(&self) -> bool;
     fn accepts_tab_erased(&self) -> bool;
     fn accepts_text_input_erased(&self) -> bool;
@@ -244,6 +245,9 @@ impl<V: View + 'static> ErasedView for V {
     fn focusable_erased(&self) -> bool {
         View::focusable(self)
     }
+    fn autofocus_erased(&self) -> bool {
+        View::autofocus(self)
+    }
     fn focus_trap_erased(&self) -> bool {
         View::focus_trap(self)
     }
@@ -409,6 +413,9 @@ impl View for AnyView {
     }
     fn focusable(&self) -> bool {
         self.0.focusable_erased()
+    }
+    fn autofocus(&self) -> bool {
+        self.0.autofocus_erased()
     }
     fn cursor_icon(&self, state: VisualState) -> CursorIcon {
         self.0.cursor_icon_erased(state)

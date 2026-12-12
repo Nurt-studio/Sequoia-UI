@@ -8,6 +8,7 @@ use sequoia_input::{
 };
 use sequoia_layout::LayoutStyle;
 
+use crate::live::Live;
 use crate::painter::Painter;
 use crate::shader_pass::{ShaderChain, ShaderPass};
 use crate::view::{EventCtx, PaintCtx, View};
@@ -64,6 +65,8 @@ pub struct Canvas {
     focusable: bool,
     capturable: bool,
     cursor: CursorIcon,
+    cursor_live: Option<Live<CursorIcon>>,
+    accessibility_label: Option<String>,
     style: LayoutStyle,
     draw: Rc<dyn Fn(&mut Painter)>,
     on_pointer: Option<Rc<dyn Fn(Point, &PointerEvent, &mut EventCtx)>>,
@@ -99,6 +102,8 @@ impl Canvas {
             focusable: true,
             capturable: true,
             cursor: CursorIcon::Default,
+            cursor_live: None,
+            accessibility_label: None,
             style: LayoutStyle {
                 width: Length::Fill(1.0),
                 height: Length::Fill(1.0),
@@ -144,6 +149,27 @@ impl Canvas {
     pub fn cursor(mut self, cursor: CursorIcon) -> Self {
         self.cursor = cursor;
         self
+    }
+
+    /// Cursor driven by a live value (e.g. a `Signal<CursorIcon>` the
+    /// pointer handler updates from hit testing), overriding `cursor`.
+    pub fn cursor_live(mut self, cursor: impl Into<Live<CursorIcon>>) -> Self {
+        self.cursor_live = Some(cursor.into());
+        self
+    }
+
+    /// Label exposed to assistive technology (role `Group`). Without
+    /// it the canvas has no accessible node.
+    pub fn accessibility_label(mut self, label: impl Into<String>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
+    }
+
+    fn effective_cursor(&self) -> CursorIcon {
+        match &self.cursor_live {
+            Some(live) => live.target_untracked(),
+            None => self.cursor,
+        }
     }
 
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -494,7 +520,7 @@ impl Canvas {
     }
 
     pub fn cursor_icon_value(&self) -> CursorIcon {
-        self.cursor
+        self.effective_cursor()
     }
 
     pub fn binding_count(&self) -> usize {
@@ -634,7 +660,13 @@ impl View for Canvas {
     }
 
     fn cursor_icon(&self, _state: sequoia_style::VisualState) -> sequoia_input::CursorIcon {
-        self.cursor
+        self.effective_cursor()
+    }
+
+    fn accessibility(&self) -> Option<crate::a11y::Accessible> {
+        self.accessibility_label.as_ref().map(|label| {
+            crate::a11y::Accessible::new(crate::a11y::AccessibleRole::Group, label.clone())
+        })
     }
 
     fn layout_style(&self) -> LayoutStyle {
@@ -906,5 +938,28 @@ mod tests {
                 .cursor_icon_value(),
             sequoia_input::CursorIcon::Crosshair
         );
+    }
+
+    #[test]
+    fn cursor_live_overrides_static_cursor() {
+        let cursor = sequoia_reactive::Signal::new(sequoia_input::CursorIcon::Grab);
+        let canvas = Canvas::new()
+            .cursor(sequoia_input::CursorIcon::Crosshair)
+            .cursor_live(crate::live::Live::of_signal(cursor.clone()));
+        assert_eq!(canvas.cursor_icon_value(), sequoia_input::CursorIcon::Grab);
+        cursor.set(sequoia_input::CursorIcon::Grabbing);
+        assert_eq!(
+            canvas.cursor_icon_value(),
+            sequoia_input::CursorIcon::Grabbing
+        );
+    }
+
+    #[test]
+    fn accessibility_label_exposes_group_node() {
+        let canvas = Canvas::new().accessibility_label("Drawing canvas");
+        let node = canvas.accessibility().expect("accessible node");
+        assert_eq!(node.role, crate::a11y::AccessibleRole::Group);
+        assert_eq!(node.label, "Drawing canvas");
+        assert!(Canvas::new().accessibility().is_none());
     }
 }

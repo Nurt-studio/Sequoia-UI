@@ -4,6 +4,29 @@ use crate::container::{Align, Axis};
 use crate::overflow::Overflow;
 use sequoia_core::{Edges, Length, Size};
 
+/// Horizontal writing direction used to mirror a layout.
+///
+/// Layout is resolved left-to-right and mirrored afterwards when the
+/// direction is [`Direction::Rtl`]: children flow from the right edge,
+/// left/right padding and margins swap sides, and absolute insets mirror.
+/// Text shaping is unaffected; bidi runs are handled by the text engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Direction {
+    /// Left-to-right, the default.
+    #[default]
+    Ltr,
+    /// Right-to-left.
+    Rtl,
+}
+
+impl Direction {
+    /// Returns `true` for [`Direction::Rtl`].
+    pub fn is_rtl(self) -> bool {
+        matches!(self, Self::Rtl)
+    }
+}
+
 /// Positioning mode for a view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -205,6 +228,13 @@ pub struct LayoutStyle {
     pub overflow: Overflow,
     /// Whether the view participates in hit testing.
     pub hit_testable: bool,
+    /// Whether hit testing descends into this view's subtree at all.
+    /// Unlike `hit_testable` (this view only, children still hit),
+    /// `false` makes the whole subtree pointer-transparent — for
+    /// overlays that must never swallow clicks.
+    pub hit_testable_subtree: bool,
+    /// Layout direction for this subtree; `None` inherits from the parent.
+    pub direction: Option<Direction>,
 }
 
 impl Default for LayoutStyle {
@@ -230,6 +260,8 @@ impl Default for LayoutStyle {
             position: Position::Flow,
             overflow: Overflow::Visible,
             hit_testable: true,
+            hit_testable_subtree: true,
+            direction: None,
         }
     }
 }
@@ -258,6 +290,24 @@ impl LayoutStyle {
     pub fn hit_testable(mut self, on: bool) -> Self {
         self.hit_testable = on;
         self
+    }
+
+    /// Enables or disables hit testing for this view's whole subtree.
+    /// With `false` neither the view nor any descendant can be hit.
+    pub fn hit_testable_subtree(mut self, on: bool) -> Self {
+        self.hit_testable_subtree = on;
+        self
+    }
+
+    /// Sets the layout direction for this view and its descendants.
+    pub fn direction(mut self, direction: Direction) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+
+    /// Shorthand for [`LayoutStyle::direction`] with [`Direction::Rtl`].
+    pub fn rtl(self) -> Self {
+        self.direction(Direction::Rtl)
     }
 
     /// Sets the padding on every side.

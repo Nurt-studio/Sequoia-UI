@@ -19,6 +19,7 @@ type EnvAction = Rc<dyn Fn(&Environment)>;
 
 struct IconSpec {
     name: String,
+    svg: Option<String>,
     px: f32,
     color: Option<Color>,
     label: Option<String>,
@@ -68,6 +69,7 @@ impl Clone for IconSpec {
     fn clone(&self) -> Self {
         Self {
             name: self.name.clone(),
+            svg: self.svg.clone(),
             px: self.px,
             color: self.color,
             label: self.label.clone(),
@@ -120,6 +122,22 @@ impl Button {
         let mut b = Self::labeled("");
         b.icon = Some(IconSpec {
             name: name.into(),
+            svg: None,
+            px: ICON_DEFAULT_PX,
+            color: None,
+            label: None,
+        });
+        b.padding = Some((4.0, 4.0));
+        b
+    }
+
+    /// Icon button from inline SVG source, registered under `name`
+    /// on first paint — no separate `App::icon` call needed.
+    pub fn icon_svg(name: impl Into<String>, svg: impl Into<String>) -> Self {
+        let mut b = Self::labeled("");
+        b.icon = Some(IconSpec {
+            name: name.into(),
+            svg: Some(svg.into()),
             px: ICON_DEFAULT_PX,
             color: None,
             label: None,
@@ -132,6 +150,7 @@ impl Button {
         let mut b = Self::labeled("");
         b.icon = Some(IconSpec {
             name: icon.into(),
+            svg: None,
             px: RIBBON_ICON_PX,
             color: None,
             label: Some(label.into()),
@@ -460,7 +479,11 @@ impl Button {
     }
 
     fn icon_view(&self, icon: &IconSpec, tint: Option<Color>) -> Icon {
-        let mut v = Icon::new(icon.name.clone())
+        let base = match &icon.svg {
+            Some(source) => Icon::svg(icon.name.clone(), source.clone()),
+            None => Icon::new(icon.name.clone()),
+        };
+        let mut v = base
             .size(icon.px.max(1.0))
             .hit_testable(false);
         if let Some(c) = icon.color.or(tint) {

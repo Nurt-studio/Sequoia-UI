@@ -258,6 +258,19 @@ impl Harness {
             .pointer_up(Point::new(x, y), PointerButton::Left, mods, &mut text);
     }
 
+    /// Two full clicks at the same spot; the runtime synthesizes a
+    /// [`PointerEvent::DoubleClick`] on the second press.
+    pub fn pointer_double_click(&self, x: f32, y: f32) {
+        self.pointer_double_click_at(x, y, PointerButton::Left);
+    }
+
+    pub fn pointer_double_click_at(&self, x: f32, y: f32, button: PointerButton) {
+        self.pointer_down_at(x, y, button);
+        self.pointer_up_at(x, y, button);
+        self.pointer_down_at(x, y, button);
+        self.pointer_up_at(x, y, button);
+    }
+
     pub fn pen_down(&self, x: f32, y: f32, pressure: f32) {
         let mut text = sequoia_text::TextSystem::new();
         self.rt.pen_down(

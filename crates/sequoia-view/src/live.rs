@@ -31,6 +31,8 @@ impl Prop {
 
     pub const HEIGHT: Self = Self(13);
 
+    pub const CURSOR: Self = Self(14);
+
     pub const fn custom(id: u64) -> Self {
         Self(id)
     }

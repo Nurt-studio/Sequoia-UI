@@ -280,6 +280,10 @@ focus to the next control; in a `TextArea`, set `accept_tab(true)` if Tab should
 insert indentation instead. `TextField` submits on Enter, while `TextArea` uses
 Enter for a newline.
 
+`.autofocus(true)` on either widget requests keyboard focus as soon as the
+field mounts — including fields mounted later (for example a rename field
+appearing in a panel):
+
 Place each input inside a `FocusRing` when the surrounding layout hides the
 caret or when the input's own focus affordance is subtle:
 

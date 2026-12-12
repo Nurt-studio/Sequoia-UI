@@ -19,9 +19,10 @@ pub use sequoia_platform as platform;
 pub use sequoia_platform::wgpu;
 pub use sequoia_platform::{
     Accelerator, AcceleratorCtx, App, CliArgs, DockLayoutStore, Executor, FileFilter, FrameMetrics,
-    GlobalHotkeys, HotkeyError, HotkeyId, JobId, MessageKind, NativeFileDialog, RecentFiles,
-    RedrawMode, RenderBackend, ResizeDirection, Settings, SingleInstance, WindowSettings,
-    WindowSpec, Windows, help_text, native_message, not_editing,
+    GlobalHotkeys, HotkeyError, HotkeyId, JobId, MessageKind, NativeFileDialog, NativeMenu,
+    NativeMenuBar, NativeMenuItem, RecentFiles, RedrawMode, RenderBackend, ResizeDirection,
+    Settings, SingleInstance, SystemError, TrayIcon, WindowSettings, WindowSpec, Windows,
+    help_text, native_message, not_editing, notify,
 };
 pub use sequoia_reactive as reactive;
 pub use sequoia_reactive::{Binding, Environment, Signal, Store, UndoSignal};
@@ -42,10 +43,11 @@ pub mod prelude {
     pub use crate::{
         Accelerator, AcceleratorCtx, AnyView, App, AsyncRuntime, AsyncState, CliArgs, Debouncer,
         DockLayoutStore, Emitter, Environment, Executor, FileFilter, FrameMetrics, GlobalHotkeys,
-        HotkeyError, HotkeyId, JobId, MessageKind, NativeFileDialog, RecentFiles, RedrawMode,
-        RenderBackend, ResizeDirection, Resource, ScopedTask, Settings, Signal, SignalAsyncExt,
-        SingleInstance, Store, TaskHandle, TaskId, Throttler, View, WindowId, WindowSpec, Windows,
-        help_text, include_seq, native_message, not_editing,
+        HotkeyError, HotkeyId, JobId, MessageKind, NativeFileDialog, NativeMenu, NativeMenuBar,
+        NativeMenuItem, RecentFiles, RedrawMode, RenderBackend, ResizeDirection, Resource,
+        ScopedTask, Settings, Signal, SignalAsyncExt, SingleInstance, Store, SystemError,
+        TaskHandle, TaskId, Throttler, TrayIcon, View, WindowId, WindowSpec, Windows, help_text,
+        include_seq, native_message, not_editing, notify,
     };
     pub use crate::{sleep, timeout};
     pub use sequoia_animation::Track as AnimTrack;
@@ -119,7 +121,7 @@ pub mod prelude {
         DragOptions, DragPayload, DropPosition, EDGE_GHOST_PX, EDGE_HINT_PX, EDGE_LINE_PX,
         ENTER_SECS, EXIT_SECS, EdgeGhost, EdgeSide, EdgeSlab, EffectNode, ErrorBoundary, FilterExt,
         Filtered, FlatRow, FloatingPanel, FocusRing, FocusScope, Fragment, Grid, Icon, Image,
-        InputMode, KeyBinding, Leaf, List, Live, LiveBackground, LiveExt, LiveOffset, LiveOpacity,
+        InputMode, KeyBinding, Leaf, List, Live, LiveBackground, LiveCursor, LiveExt, LiveOffset, LiveOpacity,
         Masonry, MemoLiveExt, Opacity, Orientation, OverlayEntry, OverlayLayer, Pad2D, Panel,
         PanelId, PanelPayload, Placement, Popper, Portal, Presence, Prop, Pulse, Rebuild,
         Responsive, RichText, Row, ScreenOrientation, ScrollAxis, ScrollView, ScrollbarVisibility,

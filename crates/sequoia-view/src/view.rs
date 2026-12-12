@@ -6,8 +6,8 @@ use sequoia_core::{Color, Dirty, ImageSource, Point, Rect, RenderList, Size, Vec
 use sequoia_draw::ShapeCache;
 use sequoia_input::{CursorIcon, Event, EventPhase, Modifiers, PenTool};
 use sequoia_layout::{
-    ContainerStyle, DockStyle, GridPlacement, GridStyle, LayoutCtx, LayoutStyle, MasonryStyle,
-    WrapStyle,
+    ContainerStyle, Direction, DockStyle, GridPlacement, GridStyle, LayoutCtx, LayoutStyle,
+    MasonryStyle, WrapStyle,
 };
 use sequoia_reactive::Environment;
 use sequoia_style::{BoxStyle, Theme, VisualState};
@@ -258,6 +258,14 @@ pub trait View {
 
     #[doc(hidden)]
     fn focusable(&self) -> bool {
+        false
+    }
+
+    /// Whether this view wants keyboard focus as soon as it mounts.
+    /// The runtime focuses the element right after `on_mount` when
+    /// this returns `true` (e.g. a rename field appearing in a panel).
+    #[doc(hidden)]
+    fn autofocus(&self) -> bool {
         false
     }
 
@@ -590,6 +598,14 @@ impl PaintCtx<'_> {
 
     pub fn runtime(&self) -> &Runtime {
         self.runtime
+    }
+
+    /// Effective layout direction of the painted element.
+    ///
+    /// Views use it to mirror start/end sensitive paint details such as text
+    /// alignment, which layout mirroring alone cannot express.
+    pub fn direction(&self) -> Direction {
+        self.runtime.direction_of(self.element)
     }
 
     pub fn window_rect(&self) -> Rect {

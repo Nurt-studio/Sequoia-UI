@@ -68,6 +68,8 @@ pub struct TextField {
 
     error: bool,
 
+    autofocus: bool,
+
     revision: Signal<u32>,
 
     state: Rc<RefCell<FieldState>>,
@@ -107,6 +109,7 @@ impl TextField {
             readonly: false,
             disabled: false,
             error: false,
+            autofocus: false,
             revision: Signal::new(0),
             state: Rc::new(RefCell::new(FieldState::default())),
             on_edit_start: None,
@@ -117,6 +120,13 @@ impl TextField {
 
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Requests keyboard focus as soon as the field mounts (e.g. a
+    /// rename field appearing in a panel).
+    pub fn autofocus(mut self, on: bool) -> Self {
+        self.autofocus = on;
         self
     }
 
@@ -1154,6 +1164,10 @@ impl View for TextField {
 
     fn focusable(&self) -> bool {
         !self.disabled
+    }
+
+    fn autofocus(&self) -> bool {
+        self.autofocus && !self.disabled
     }
 
     fn accepts_text_input(&self) -> bool {

@@ -9,6 +9,7 @@ const DEFAULT_SIZE: f32 = 16.0;
 
 pub struct Icon {
     name: String,
+    svg_source: Option<String>,
     size: Option<f32>,
     color: Option<Color>,
     style: LayoutStyle,
@@ -18,6 +19,7 @@ impl Icon {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            svg_source: None,
             size: None,
             color: None,
             style: LayoutStyle {
@@ -25,6 +27,16 @@ impl Icon {
                 height: Length::Fit,
                 ..LayoutStyle::default()
             },
+        }
+    }
+
+    /// Icon from inline SVG source, registered under `name` on first
+    /// paint when the asset registry has no icon with that name yet.
+    /// No separate `App::icon` registration call is needed.
+    pub fn svg(name: impl Into<String>, source: impl Into<String>) -> Self {
+        Self {
+            svg_source: Some(source.into()),
+            ..Self::new(name)
         }
     }
 
@@ -230,6 +242,11 @@ impl View for Icon {
         };
         let px = self.px();
 
+        if let Some(source) = &self.svg_source {
+            if assets.icon(&self.name).is_none() {
+                let _ = assets.register_icon(self.name.clone(), source);
+            }
+        }
         let raster_px = ((px * ctx.text.scale_factor()).round() as u32).max(1);
         let Ok(sprite) = assets.rasterize_icon(&self.name, raster_px) else {
             return;

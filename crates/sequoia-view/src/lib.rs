@@ -94,7 +94,7 @@ pub use layout_live::AnimatedSize;
 pub use leaf::Leaf;
 pub use list::List;
 pub use live::{AnimSpec, Live, MemoLiveExt, Prop, SignalLiveExt, SpringSpec};
-pub use live_view::{LiveBackground, LiveExt, LiveOffset, LiveOpacity};
+pub use live_view::{LiveBackground, LiveCursor, LiveExt, LiveOffset, LiveOpacity};
 pub use modifiers::{
     Clip, Enter, Motion, Rotated, Scaled, StatePatch, States, ViewModifiers, When, fade, slide_y,
     when,
@@ -136,8 +136,8 @@ pub use tree::{FlatRow, TreeNode, TreeView};
 pub use value::{Value, ValueExt, derived, spring_spec, value};
 pub use view::{CustomLayout, EventCtx, PaintCtx, TextMetrics, View};
 pub use views::{
-    AspectRatio, Cached, Column, FocusScope, Fragment, Grid, IntoChildren, Margined, Masonry,
-    Panel, Row, Spacer, Stack, StackPos, Text, Unit, Wrap,
+    AspectRatio, Cached, Column, Directional, FocusScope, Fragment, Grid, IntoChildren, Margined,
+    Masonry, Panel, Row, Spacer, Stack, StackPos, Text, Unit, Wrap,
 };
 pub use virtual_list::VirtualList;
 
@@ -164,8 +164,8 @@ pub use sequoia_input::{
     PointerEvent, effect_for_modifiers,
 };
 pub use sequoia_layout::{
-    Align, Axis, ContainerStyle, Dock, DockStyle, FlexItem, GridFlow, GridPlacement, GridStyle,
-    Indents, Inset, Justify, LayoutCtx, LayoutStyle, MasonryStyle, Overflow, Track,
+    Align, Axis, ContainerStyle, Direction, Dock, DockStyle, FlexItem, GridFlow, GridPlacement,
+    GridStyle, Indents, Inset, Justify, LayoutCtx, LayoutStyle, MasonryStyle, Overflow, Track,
 };
 pub use sequoia_style::{
     Backdrop, BorderSide, BoxStyle, Effect, Filter, Mask, ShadowSpec, TextStyle, VisualState,
@@ -210,7 +210,7 @@ pub mod prelude {
     pub use crate::leaf::Leaf;
     pub use crate::list::List;
     pub use crate::live::{AnimSpec, Live, MemoLiveExt, Prop, SignalLiveExt, SpringSpec};
-    pub use crate::live_view::{LiveBackground, LiveExt, LiveOffset, LiveOpacity};
+    pub use crate::live_view::{LiveBackground, LiveCursor, LiveExt, LiveOffset, LiveOpacity};
     pub use crate::modifiers::{
         Clip, Enter, Motion, Rotated, Scaled, StatePatch, States, ViewModifiers, When, fade,
         slide_y, when,
@@ -246,8 +246,8 @@ pub mod prelude {
     pub use crate::value::{Value, ValueExt, derived, spring_spec, value};
     pub use crate::view::{CustomLayout, EventCtx, PaintCtx, TextMetrics, View};
     pub use crate::views::{
-        AspectRatio, Cached, Column, FocusScope, Fragment, Grid, IntoChildren, Margined, Masonry,
-        Panel, Row, Spacer, Stack, StackPos, Text, Unit, Wrap,
+        AspectRatio, Cached, Column, Directional, FocusScope, Fragment, Grid, IntoChildren,
+        Margined, Masonry, Panel, Row, Spacer, Stack, StackPos, Text, Unit, Wrap,
     };
     pub use crate::virtual_list::VirtualList;
     pub use sequoia_animation::Easing;
@@ -270,8 +270,9 @@ pub mod prelude {
         PointerButton, PointerEvent, effect_for_modifiers,
     };
     pub use sequoia_layout::{
-        Align, Axis, ContainerStyle, Dock, DockStyle, FlexItem, GridFlow, GridPlacement, GridStyle,
-        Indents, Inset, Justify, LayoutCtx, LayoutStyle, MasonryStyle, Overflow, Track, WrapStyle,
+        Align, Axis, ContainerStyle, Direction, Dock, DockStyle, FlexItem, GridFlow, GridPlacement,
+        GridStyle, Indents, Inset, Justify, LayoutCtx, LayoutStyle, MasonryStyle, Overflow, Track,
+        WrapStyle,
     };
     pub use sequoia_style::{
         Backdrop, BorderSide, BoxStyle, Effect, Filter, Mask, ShadowSpec, TextStyle,

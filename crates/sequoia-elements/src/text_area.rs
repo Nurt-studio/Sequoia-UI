@@ -141,6 +141,7 @@ pub struct TextArea {
     wrap_mode: WrapMode,
     disabled: bool,
     error: bool,
+    autofocus: bool,
     accept_tab: bool,
     appearance: Option<TextAreaStyle>,
     style: LayoutStyle,
@@ -564,6 +565,7 @@ impl TextArea {
             wrap_mode: WrapMode::Word,
             disabled: false,
             error: false,
+            autofocus: false,
             accept_tab: true,
             appearance: None,
             style: LayoutStyle {
@@ -582,6 +584,12 @@ impl TextArea {
 
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Requests keyboard focus as soon as the area mounts.
+    pub fn autofocus(mut self, on: bool) -> Self {
+        self.autofocus = on;
         self
     }
 
@@ -3432,6 +3440,10 @@ impl View for TextArea {
 
     fn focusable(&self) -> bool {
         !self.disabled
+    }
+
+    fn autofocus(&self) -> bool {
+        self.autofocus && !self.disabled
     }
 
     fn accepts_text_input(&self) -> bool {

@@ -697,3 +697,57 @@ fn text_grows_with_with_transform_zoom() {
         "zoomed text must be twice as tall: {sizes:?}"
     );
 }
+
+#[test]
+fn text_wrapped_measures_and_draws() {
+    struct T;
+    impl View for T {
+        fn body(&self) -> impl View + 'static {
+            Unit
+        }
+        fn is_leaf(&self) -> bool {
+            true
+        }
+        fn layout_style(&self) -> LayoutStyle {
+            LayoutStyle::default()
+                .width(Length::Px(200.0))
+                .height(Length::Px(200.0))
+        }
+        fn paint_self(&self, ctx: &mut PaintCtx) {
+            let mut g = Painter::new(ctx);
+            let sentence = "one two three four five six seven";
+            let (wide_w, wide_h) = g.measure_wrapped(sentence, 14.0, 500.0);
+            let (narrow_w, narrow_h) = g.measure_wrapped(sentence, 14.0, 60.0);
+            assert!(wide_w > 100.0 && wide_h > 0.0, "wide: {wide_w}x{wide_h}");
+            assert!(
+                narrow_w <= 60.0 + 14.0 && narrow_h > wide_h,
+                "narrow wraps taller: {narrow_w}x{narrow_h} vs {wide_w}x{wide_h}"
+            );
+            assert_eq!(g.measure_wrapped("", 14.0, 100.0), (0.0, 0.0));
+
+            let used = g.text_wrapped(
+                sentence,
+                Point::new(0.0, 0.0),
+                14.0,
+                60.0,
+                Color::RED,
+            );
+            assert!((used - narrow_h).abs() < 0.01, "used {used} vs {narrow_h}");
+
+            let shaped = g.shape_wrapped(sentence, 14.0, 60.0);
+            assert!(shaped.glyph_count() > 0);
+            assert!(shaped.line_count() > 1);
+        }
+    }
+
+    let list = paint(T, 200.0, 200.0);
+    let glyphs: usize = list
+        .items()
+        .iter()
+        .map(|item| match item {
+            RenderItem::Text(draw) => draw.glyphs.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!(glyphs > 0, "wrapped text must draw glyphs");
+}

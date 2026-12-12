@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 use sequoia_core::{Color, Length, Vec2};
+use sequoia_input::CursorIcon;
 use sequoia_layout::LayoutStyle;
+use sequoia_style::VisualState;
 
 use crate::any::AnyView;
 use crate::live::{AnimSpec, Live, Prop, SpringSpec};
@@ -166,6 +168,46 @@ impl View for LiveBackground {
     }
 }
 
+/// Reports the cursor from a live value (e.g. a `Signal<CursorIcon>`
+/// updated by hit testing) instead of a static `cursor_icon`.
+#[derive(Clone)]
+pub struct LiveCursor {
+    child: AnyView,
+    live: Live<CursorIcon>,
+}
+
+impl LiveCursor {
+    pub fn new<V: View + 'static>(child: V, live: impl Into<Live<CursorIcon>>) -> Self {
+        Self {
+            child: AnyView::new(child),
+            live: live.into(),
+        }
+    }
+}
+
+impl View for LiveCursor {
+    fn body(&self) -> impl View + 'static {
+        crate::views::Unit
+    }
+
+    fn children_override(&self) -> Option<Vec<AnyView>> {
+        let _ = self.live.target();
+        Some(vec![self.child.clone()])
+    }
+
+    fn layout_style(&self) -> LayoutStyle {
+        LayoutStyle {
+            width: Length::Fit,
+            height: Length::Fit,
+            ..LayoutStyle::default()
+        }
+    }
+
+    fn cursor_icon(&self, _state: VisualState) -> CursorIcon {
+        self.live.target_untracked()
+    }
+}
+
 pub trait LiveExt: View + Sized + 'static {
     fn opacity_live(self, live: impl Into<Live<f32>>) -> LiveOpacity {
         LiveOpacity::new(self, live)
@@ -177,6 +219,10 @@ pub trait LiveExt: View + Sized + 'static {
 
     fn background_live(self, live: impl Into<Live<Color>>) -> LiveBackground {
         LiveBackground::new(self, live)
+    }
+
+    fn cursor_live(self, live: impl Into<Live<CursorIcon>>) -> LiveCursor {
+        LiveCursor::new(self, live)
     }
 }
 
