@@ -16,7 +16,9 @@ fn button_labels_are_centered_at_their_painted_size() {
 
         let button = h.rect(h.root().expect("button")).expect("button rect");
         let button_center = (button.left() + button.right()) * 0.5;
-        let expected_width = metrics.text_width(label, theme.font_size);
+        // Default buttons pad their label by PAD_X (10px) on each side
+        // (`Button::merged_padding` smart padding).
+        let expected_width = metrics.text_width(label, theme.font_size) + 20.0;
         assert!(
             (button.size.width - expected_width).abs() < 0.01,
             "label {label:?}: button width {} vs measured width {expected_width}",

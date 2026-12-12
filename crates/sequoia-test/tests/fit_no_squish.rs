@@ -37,13 +37,19 @@ fn button_keeps_intrinsic_height_so_background_matches_text() {
     h.layout(400.0, 400.0);
     let kids = h.children(h.root().unwrap());
     assert_eq!(kids.len(), 2);
-    for k in kids {
-        let r = h.rect(k).unwrap();
-        assert!(
-            r.size.height >= 16.0,
-            "Button must not become a thin strip, got {r:?}"
-        );
-    }
+    // The first button keeps its intrinsic height (overflowing the 20px
+    // column). Later fixed-size siblings past the bounded main axis are
+    // parked by main-axis culling instead of being squished.
+    let first = h.rect(kids[0]).unwrap();
+    assert!(
+        first.size.height >= 16.0,
+        "Button must not become a thin strip, got {first:?}"
+    );
+    let second = h.rect(kids[1]).unwrap();
+    assert_eq!(
+        second.size.height, 0.0,
+        "past-axis sibling is parked by culling, got {second:?}"
+    );
 }
 
 #[test]
