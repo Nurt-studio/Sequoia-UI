@@ -45,6 +45,15 @@ settings. The defaults are `PresentMode::Vsync` and
 the default sRGB format with a warning. Use `fps_limit` with
 `RedrawMode::Continuous` when a window needs paced animation.
 
+`transparent(true)` requests a transparent swapchain, so the window composites
+over the desktop instead of showing an opaque background. The renderer picks
+the first supported alpha mode out of `PreMultiplied`, `PostMultiplied`, and
+`Inherit` (Vulkan, DX12, GL, and Metal each offer different subsets), and the
+window clears to fully transparent black. During a live resize the strip the
+window grows shows the desktop through it rather than a solid white or theme
+band. Surfaces that only support opaque presentation keep the window opaque.
+Pair it with `.decorations(false)` for a frameless overlay.
+
 ## Managing windows at runtime
 
 The platform provides a `Windows` service in the shared `Environment`. The
