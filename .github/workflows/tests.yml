@@ -24,15 +24,15 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Docs doctests
-        run: cargo test -p sequoia-docs-verify --doc
+        run: cargo test --locked -p sequoia-docs-verify --doc
       - name: Seq layout goldens
-        run: cargo test -p sequoia-test --test seq_layout_golden
+        run: cargo test --locked -p sequoia-test --test seq_layout_golden
       - name: Seq lowering stack regression
-        run: cargo test -p sequoia-test --test seq_stack
+        run: cargo test --locked -p sequoia-test --test seq_stack
 
   msrv:
     runs-on: windows-latest
@@ -43,7 +43,7 @@ jobs:
         with:
           toolchain: "1.89"
       - name: Check at MSRV
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
   perf:
     runs-on: windows-latest
@@ -54,4 +54,4 @@ jobs:
         with:
           toolchain: "1.97"
       - name: Heavy dashboard virtualization (release-bench)
-        run: cargo test --profile release-bench -p sequoia-test --test scroll_heavy heavy_dashboard_virtualization_speedup -- --nocapture
+        run: cargo test --locked --profile release-bench -p sequoia-test --test scroll_heavy heavy_dashboard_virtualization_speedup -- --nocapture
