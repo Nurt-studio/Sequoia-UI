@@ -505,7 +505,9 @@ impl<'a, 'b> Painter<'a, 'b> {
             LineHeight::Factor(line_height.clamp(0.1, 10.0)),
         );
         let height = shaped.height() / k;
-        self.ctx.text.draw(&shaped, (g.x, g.y), color, self.ctx.list);
+        self.ctx
+            .text
+            .draw(&shaped, (g.x, g.y), color, self.ctx.list);
         height
     }
 
