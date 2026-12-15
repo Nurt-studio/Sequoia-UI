@@ -102,7 +102,7 @@ pub use slider1d::{
 pub use svpad::{HEIGHT as SVPAD_HEIGHT, KNOB_R as SVPAD_KNOB_R, SvPad};
 pub use switch::Switch;
 pub use tab_strip::{TabStrip, TabTear};
-pub use text_area::TextArea;
+pub use text_area::{TextArea, TextAreaHandle};
 pub use text_field::TextField;
 pub use time_picker::{Step, TimeField, TimePicker, wrap_hour, wrap_minute, zone_at};
 pub use toast::{DEFAULT_MAX_VISIBLE, DEFAULT_TTL, Toast, ToastKind, ToastQueue, ToastStack};
@@ -152,7 +152,7 @@ pub mod prelude {
     pub use crate::svpad::SvPad;
     pub use crate::switch::Switch;
     pub use crate::tab_strip::{TabStrip, TabTear};
-    pub use crate::text_area::TextArea;
+    pub use crate::text_area::{TextArea, TextAreaHandle};
     pub use crate::text_field::TextField;
     pub use crate::time_picker::TimePicker;
     pub use crate::toast::{Toast, ToastKind, ToastQueue, ToastStack};

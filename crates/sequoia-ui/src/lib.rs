@@ -80,8 +80,8 @@ pub mod prelude {
         Field, FloatingMenu, Form, Kbd, MenuBar, Modal, ModalScrim, MultiSelect, NumberField,
         PIPETTE_SVG, Picker, PickerFloat, PopupState, ProgressBar, RadioButton, RadioGroup,
         ResizeHandle, Sheet, SheetSide, Skeleton, Slider, Slider1D, SpanAttr, Spinner, StyledDoc,
-        StyledSpan, SvPad, Switch, TabStrip, TabTear, TextArea, TextField, Toast, ToastKind,
-        ToastQueue, ToastStack, Tooltip, ValidField, WindowControls,
+        StyledSpan, SvPad, Switch, TabStrip, TabTear, TextArea, TextAreaHandle, TextField, Toast,
+        ToastKind, ToastQueue, ToastStack, Tooltip, ValidField, WindowControls,
     };
     pub use sequoia_elements::{Clipboard, MemClipboard, SharedClipboard};
     pub use sequoia_elements::{avatar_color_for, badge_label, divider_line_rect, initials_for};

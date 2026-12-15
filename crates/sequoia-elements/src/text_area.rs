@@ -134,6 +134,9 @@ pub struct TextArea {
     highlight_current_line: bool,
     pad_x: f32,
     pad_y: f32,
+    line_numbers: bool,
+    gutter_bg: Option<Color>,
+    gutter_color: Option<Color>,
     indent: String,
     auto_indent: bool,
     editable: bool,
@@ -154,6 +157,19 @@ pub struct TextArea {
     on_edit_start: Option<Rc<dyn Fn()>>,
     on_edit_end: Option<Rc<dyn Fn(String)>>,
     on_scroll: Option<Rc<dyn Fn(Vec2)>>,
+    /// Fired (from paint, so at most once per frame) whenever the main
+    /// caret's char offset changed since the last notification.
+    /// Intended for editor integrations: completion popups, status-bar
+    /// line/col readouts, live diagnostics.
+    on_caret_change: Option<Rc<dyn Fn(&TextArea, usize)>>,
+    /// Fired on pointer move (button not pressed) with the char offset
+    /// under the pointer, for hover lookups. Not fired on pointer exit.
+    on_hover_offset: Option<Rc<dyn Fn(Option<usize>)>>,
+    /// Inspect a key event before any built-in handling (shortcuts,
+    /// clipboard, editing keys). Return `true` to consume the key.
+    /// The `&TextArea` argument lets the hook call [`TextArea::handle`]
+    /// / [`TextArea::replace_range`] (e.g. accepting a completion).
+    on_key_preview: Option<Rc<dyn Fn(&TextArea, &KeyEvent) -> bool>>,
 }
 
 const DEFAULT_PAD_X: f32 = 6.0;
@@ -196,6 +212,9 @@ struct AreaState {
     /// Open color picker for a `#hex` word, if any.
     picker: Option<ColorPickerState>,
 
+    /// Last caret offset reported to `on_caret_change`.
+    last_caret_notified: Option<usize>,
+
     engine: BufferEngine,
 }
 
@@ -211,6 +230,67 @@ struct ColorPickerState {
     hue_deg: f32,
     sat: f32,
     val: f32,
+}
+
+/// Cloneable handle to a [`TextArea`]'s live state, for integrations
+/// that outlive a single frame's view instance (completion popups,
+/// formatting actions, …). Obtained from [`TextArea::handle`].
+#[derive(Clone)]
+pub struct TextAreaHandle {
+    state: Rc<RefCell<AreaState>>,
+    source: DocSource,
+    revision: Signal<u32>,
+}
+
+impl TextAreaHandle {
+    /// Current main caret char offset.
+    #[must_use]
+    pub fn caret(&self) -> usize {
+        self.state
+            .borrow()
+            .carets
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .offset
+    }
+
+    /// Move the caret to `caret` (char offset, clamped).
+    pub fn set_caret(&self, caret: usize) {
+        {
+            let mut s = self.state.borrow_mut();
+            self.source.ensure(&mut s.engine);
+            let caret = caret.min(s.engine.len_chars());
+            s.carets = vec![Caret::collapsed(caret)];
+            s.escalate = 0;
+            s.escalate_base = caret;
+            s.goal_x = None;
+        }
+        self.revision
+            .set(self.revision.get_untracked().wrapping_add(1));
+    }
+
+    /// Caret rect from the last paint (window coords), if focused then.
+    #[must_use]
+    pub fn caret_rect(&self) -> Option<Rect> {
+        self.state.borrow().caret_rect
+    }
+
+    /// Replace char range `start..end` with `text`; caret lands after
+    /// the inserted text. Returns the new caret char offset.
+    pub fn replace_range(&self, start: usize, end: usize, text: &str) -> usize {
+        let caret = TextArea::replace_range_in_state(&self.state, &self.source, start, end, text);
+        self.revision
+            .set(self.revision.get_untracked().wrapping_add(1));
+        caret
+    }
+
+    /// Replace the whole document text (e.g. after formatting).
+    /// The caret char offset is clamped into the new text.
+    pub fn set_text(&self, text: &str) {
+        let caret = self.replace_range(0, usize::MAX, text);
+        self.set_caret(caret.min(text.chars().count()));
+    }
 }
 
 /// Finds `#RGB`/`#RRGGBB` color words in `text`:
@@ -379,6 +459,7 @@ impl Default for AreaState {
             alt_drag: None,
             swatches: Vec::new(),
             picker: None,
+            last_caret_notified: None,
             engine: BufferEngine::new(),
         }
     }
@@ -725,6 +806,9 @@ impl TextArea {
             highlight_current_line: false,
             pad_x: DEFAULT_PAD_X,
             pad_y: DEFAULT_PAD_Y,
+            line_numbers: false,
+            gutter_bg: None,
+            gutter_color: None,
             indent: DEFAULT_INDENT.to_owned(),
             auto_indent: true,
             editable: true,
@@ -746,6 +830,9 @@ impl TextArea {
             on_edit_start: None,
             on_edit_end: None,
             on_scroll: None,
+            on_caret_change: None,
+            on_hover_offset: None,
+            on_key_preview: None,
         }
     }
 
@@ -787,6 +874,25 @@ impl TextArea {
 
     pub fn on_scroll(mut self, f: impl Fn(Vec2) + 'static) -> Self {
         self.on_scroll = Some(Rc::new(f));
+        self
+    }
+
+    /// See the field docs: fires when the main caret char offset
+    /// changes (detected during paint, so also for mouse-driven moves).
+    pub fn on_caret_change(mut self, f: impl Fn(&TextArea, usize) + 'static) -> Self {
+        self.on_caret_change = Some(Rc::new(f));
+        self
+    }
+
+    /// Fired on pointer move with the char offset under the pointer.
+    pub fn on_hover_offset(mut self, f: impl Fn(Option<usize>) + 'static) -> Self {
+        self.on_hover_offset = Some(Rc::new(f));
+        self
+    }
+
+    /// Inspect keys before built-in handling; return `true` to consume.
+    pub fn on_key_preview(mut self, f: impl Fn(&TextArea, &KeyEvent) -> bool + 'static) -> Self {
+        self.on_key_preview = Some(Rc::new(f));
         self
     }
 
@@ -871,6 +977,21 @@ impl TextArea {
     pub fn padding_xy(mut self, x: f32, y: f32) -> Self {
         self.pad_x = x.max(0.0);
         self.pad_y = y.max(0.0);
+        self
+    }
+
+    pub fn line_numbers(mut self, on: bool) -> Self {
+        self.line_numbers = on;
+        self
+    }
+
+    pub fn gutter_bg(mut self, color: Color) -> Self {
+        self.gutter_bg = Some(color);
+        self
+    }
+
+    pub fn gutter_color(mut self, color: Color) -> Self {
+        self.gutter_color = Some(color);
         self
     }
 
@@ -1080,11 +1201,20 @@ impl TextArea {
         layout
     }
 
+    fn gutter_w(&self, size: f32) -> f32 {
+        if !self.line_numbers {
+            return 0.0;
+        }
+        let lines = self.source.get_text().lines().count().max(1);
+        let digits = lines.to_string().len().max(2) as f32;
+        digits * size * 0.62 + 16.0
+    }
+
     fn event_layout(&self, ctx: &mut EventCtx) -> Rc<VisualLayout> {
         let theme = ctx.environment.get::<Theme>().unwrap_or_else(Theme::dark);
         let size = self.resolved_font_size(&theme);
         let weight = self.font_weight();
-        let width = (ctx.rect.size.width - self.pad_x * 2.0).max(0.0);
+        let width = (ctx.rect.size.width - self.pad_x * 2.0 - self.gutter_w(size)).max(0.0);
         self.layout_for(ctx, width, size, weight)
     }
 
@@ -1110,6 +1240,80 @@ impl TextArea {
             s.goal_x = None;
         });
         self.bump();
+        self.notify_caret_change();
+    }
+
+    /// A cloneable handle to this area's live state. Views in sequoia
+    /// are rebuilt every frame, so integrations (completion popups,
+    /// toolbars) keep a handle from `on_caret_change` /
+    /// `on_key_preview` and mutate through it between frames.
+    #[must_use]
+    pub fn handle(&self) -> TextAreaHandle {
+        TextAreaHandle {
+            state: self.state.clone(),
+            source: self.source.clone(),
+            revision: self.revision.clone(),
+        }
+    }
+
+    /// Screen-space rect of the caret from the last paint, if the area
+    /// was focused then. Anchor popups under the caret with this.
+    #[must_use]
+    pub fn caret_rect(&self) -> Option<Rect> {
+        self.with_state(|s| s.caret_rect)
+    }
+
+    /// Replace the char range `start..end` with `text`, commit to the
+    /// bound document signal, and place the caret right after the
+    /// inserted text. Returns the new caret char offset. One undo step.
+    pub fn replace_range(&self, start: usize, end: usize, text: &str) -> usize {
+        let caret = Self::replace_range_in_state(&self.state, &self.source, start, end, text);
+        self.bump();
+        caret
+    }
+
+    fn replace_range_in_state(
+        state: &Rc<RefCell<AreaState>>,
+        source: &DocSource,
+        start: usize,
+        end: usize,
+        text: &str,
+    ) -> usize {
+        let mut s = state.borrow_mut();
+        source.ensure(&mut s.engine);
+        let len = s.engine.len_chars();
+        let a = start.min(len);
+        let b = end.min(len).max(a);
+        let byte_a = s.engine.to_bytes(a);
+        let byte_b = s.engine.to_bytes(b);
+        if byte_a < byte_b {
+            s.engine.delete(byte_a..byte_b);
+        }
+        if !text.is_empty() {
+            s.engine.insert(byte_a, text);
+        }
+        source.commit(&mut s.engine);
+        let caret = (a + text.chars().count()).min(s.engine.len_chars());
+        s.carets = vec![Caret::collapsed(caret)];
+        s.escalate = 0;
+        s.escalate_base = caret;
+        s.goal_x = None;
+        caret
+    }
+
+    fn notify_caret_change(&self) {
+        let caret = self.caret();
+        let changed = self.with_state(|s| {
+            if s.last_caret_notified == Some(caret) {
+                false
+            } else {
+                s.last_caret_notified = Some(caret);
+                true
+            }
+        });
+        if changed && let Some(f) = &self.on_caret_change {
+            f(self, caret);
+        }
     }
 
     pub fn selection(&self) -> Option<(usize, usize)> {
@@ -3753,7 +3957,7 @@ impl View for TextArea {
         }
         let rows = rows as f32;
         Some(Size::new(
-            w + self.pad_x * 2.0,
+            w + self.pad_x * 2.0 + self.gutter_w(size),
             rows * line_h + self.pad_y * 2.0,
         ))
     }
@@ -3805,7 +4009,7 @@ impl View for TextArea {
                 let line_h = self.resolved_line_height(&theme);
                 let layout = self.event_layout(ctx);
                 let scroll = self.with_state(|s| s.scroll);
-                let cx = pos.x - ctx.rect.left() - self.pad_x + scroll.x;
+                let cx = pos.x - ctx.rect.left() - self.pad_x - self.gutter_w(size) + scroll.x;
                 let cy = pos.y - ctx.rect.top() - self.pad_y + scroll.y;
                 let ri = Self::row_at_y(line_h, layout.rows.len(), cy);
                 let caret = self.caret_at_visual(ctx, &layout, ri, cx, size, weight);
@@ -3827,7 +4031,7 @@ impl View for TextArea {
                     let line_h = self.resolved_line_height(&theme);
                     let layout = self.event_layout(ctx);
                     let scroll = self.with_state(|s| s.scroll);
-                    let cx = pos.x - ctx.rect.left() - self.pad_x + scroll.x;
+                    let cx = pos.x - ctx.rect.left() - self.pad_x - self.gutter_w(size) + scroll.x;
                     let cy = pos.y - ctx.rect.top() - self.pad_y + scroll.y;
                     let ri = Self::row_at_y(line_h, layout.rows.len(), cy);
                     let caret = self.caret_at_visual(ctx, &layout, ri, cx, size, weight);
@@ -3844,6 +4048,18 @@ impl View for TextArea {
                     self.ensure_caret_visible_ctx(ctx);
                     self.bump();
                     ctx.handled();
+                } else if let Some(f) = &self.on_hover_offset {
+                    let theme = ctx.environment.get::<Theme>().unwrap_or_else(Theme::dark);
+                    let size = self.resolved_font_size(&theme);
+                    let weight = self.font_weight();
+                    let line_h = self.resolved_line_height(&theme);
+                    let layout = self.event_layout(ctx);
+                    let scroll = self.with_state(|s| s.scroll);
+                    let cx = pos.x - ctx.rect.left() - self.pad_x - self.gutter_w(size) + scroll.x;
+                    let cy = pos.y - ctx.rect.top() - self.pad_y + scroll.y;
+                    let ri = Self::row_at_y(line_h, layout.rows.len(), cy);
+                    let caret = self.caret_at_visual(ctx, &layout, ri, cx, size, weight);
+                    f(Some(caret));
                 }
             }
             Event::Pointer(PointerEvent::Wheel {
@@ -3852,6 +4068,12 @@ impl View for TextArea {
                 self.on_wheel(*delta, *modifiers, ctx);
             }
             Event::Key(key) => {
+                if let Some(f) = &self.on_key_preview
+                    && f(self, key)
+                {
+                    ctx.handled();
+                    return;
+                }
                 if self.on_style_shortcut(key) {
                     self.ensure_caret_visible_ctx(ctx);
                     ctx.handled();
@@ -3904,9 +4126,10 @@ impl View for TextArea {
         let background = self.resolved_background(&theme);
         let radius = self.resolved_radius(&theme);
 
+        let gutter = self.gutter_w(size);
         self.with_state(|s| s.viewport = rect.size);
 
-        let width = (rect.size.width - self.pad_x * 2.0).max(0.0);
+        let width = (rect.size.width - self.pad_x * 2.0 - gutter).max(0.0);
         let layout = self.layout_for(ctx, width, size, weight);
         let total_chars = layout.line_starts.last().copied().unwrap_or(0)
             + layout.lines.last().map(|l| l.chars().count()).unwrap_or(0);
@@ -4002,7 +4225,7 @@ impl View for TextArea {
             }
         }
 
-        let ox = rect.left() + self.pad_x - scroll.x;
+        let ox = rect.left() + self.pad_x + gutter - scroll.x;
         let oy = rect.top() + self.pad_y - scroll.y;
         let baseline_at =
             |row: usize| -> f32 { oy + row as f32 * line_h + line_h * 0.5 + size * 0.35 };
@@ -4013,6 +4236,7 @@ impl View for TextArea {
             .ceil()
             .max(0.0) as usize)
             .min(rows.saturating_sub(1));
+        let mut styled_caret_x: Option<f32> = None;
 
         if ctx.state.focused && self.highlight_current_line && anchor.is_none() {
             let color = self.current_line.unwrap_or(Color {
@@ -4146,6 +4370,21 @@ impl View for TextArea {
                         prev_byte = hex.byte_end;
                     }
                     segments.push((prev_byte, row_text_str.len()));
+                    if ri == caret_row {
+                        let full_spans =
+                            styled_spans_to_text_spans(&row_text_str, row_byte_start, &row_spans);
+                        let para = ctx.shape_rich_full(
+                            &full_spans,
+                            size,
+                            wrap_w,
+                            self.wrap_mode,
+                            0.0,
+                            RichAlign::Left,
+                        );
+                        styled_caret_x = Some(
+                            para.caret_pos(caret_col).x + swatch_shift_before(&hexes, caret_col),
+                        );
+                    }
                     for (seg_idx, &(seg_start, seg_end)) in segments.iter().enumerate() {
                         let seg = &row_text_str[seg_start..seg_end];
                         let tspans =
@@ -4158,8 +4397,9 @@ impl View for TextArea {
                             0.0,
                             RichAlign::Left,
                         );
+                        let rich_w = rich.width();
                         ctx.draw_rich(&rich, (x, top_at(ri)), text_color);
-                        x += ctx.text_width_weighted(seg, size, weight);
+                        x += rich_w;
                         if seg_idx < hexes.len() {
                             let hex = &hexes[seg_idx];
                             let rect = Rect::from_xywh(
@@ -4331,22 +4571,72 @@ impl View for TextArea {
             }
         }
 
+        if gutter > 0.0 {
+            let gutter_bg = self.gutter_bg.unwrap_or(if background.a >= 1.0 {
+                theme.background
+            } else {
+                Color::rgba(1.0, 1.0, 1.0, 0.03)
+            });
+            ctx.quad(
+                Rect::from_xywh(rect.left(), rect.top(), gutter, rect.size.height),
+                gutter_bg,
+                0.0,
+            );
+            ctx.quad(
+                Rect::from_xywh(
+                    rect.left() + gutter - 1.0,
+                    rect.top(),
+                    1.0,
+                    rect.size.height,
+                ),
+                theme.border,
+                0.0,
+            );
+            ctx.push_clip(Rect::from_xywh(
+                rect.left(),
+                rect.top(),
+                gutter,
+                rect.size.height,
+            ));
+            let number_color = self.gutter_color.unwrap_or(theme.text_secondary);
+            let mut last_line = usize::MAX;
+            for (ri, row) in layout.rows.iter().enumerate() {
+                if ri < first_row || ri > last_row || row.line == last_line {
+                    continue;
+                }
+                last_line = row.line;
+                let label = (row.line + 1).to_string();
+                let w = ctx.text_width_weighted(&label, size, weight);
+                ctx.draw_text_weighted(
+                    &label,
+                    (rect.left() + gutter - 8.0 - w, baseline_at(ri)),
+                    size,
+                    weight,
+                    number_color,
+                );
+            }
+            ctx.pop_clip();
+        }
+        let caret_x = if composing {
+            caret_x
+        } else {
+            styled_caret_x.unwrap_or(caret_x)
+        };
         let caret_rect = ctx
             .state
             .focused
             .then(|| {
-                Rect::from_xywh(
-                    ox + caret_x,
-                    baseline_at(caret_row) - size * 0.8,
-                    CARET_W,
-                    size * 1.05,
-                )
+                let top = baseline_at(caret_row) - (line_h * 0.5 + size * 0.35);
+                Rect::from_xywh(ox + caret_x, top, CARET_W, line_h)
             })
             .filter(|_| !self.disabled);
         self.with_state(|s| s.caret_rect = caret_rect);
         if let Some(r) = caret_rect {
             ctx.quad(r, text_color, 0.0);
         }
+        // Notify after `caret_rect` is stored so handlers can read a
+        // fresh rect through the handle (popup anchoring).
+        self.notify_caret_change();
     }
 }
 
@@ -4456,6 +4746,38 @@ mod tests {
     fn sanitize_multiline_normalizes_newlines() {
         assert_eq!(sanitize_multiline("a\r\nb\rc"), "a\nb\nc");
         assert_eq!(sanitize_multiline("a\x01b\tc"), "ab\tc");
+    }
+
+    #[test]
+    fn handle_replace_range_commits_and_moves_caret() {
+        let doc = Signal::new(StyledDoc {
+            text: "Pos.x = 1;".to_string(),
+            spans: Vec::new(),
+        });
+        let area = TextArea::new_styled(doc.clone());
+        let handle = area.handle();
+        handle.set_caret(5); // right after `x`
+        assert_eq!(handle.caret(), 5);
+        let caret = handle.replace_range(4, 5, "speed");
+        assert_eq!(caret, 9);
+        assert_eq!(handle.caret(), 9);
+        assert_eq!(doc.get_untracked().text, "Pos.speed = 1;");
+    }
+
+    #[test]
+    fn caret_change_fires_once_per_offset() {
+        let seen: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = seen.clone();
+        let doc = Signal::new(StyledDoc {
+            text: "abc".to_string(),
+            spans: Vec::new(),
+        });
+        let area = TextArea::new_styled(doc)
+            .on_caret_change(move |_area, caret| recorded.borrow_mut().push(caret));
+        area.set_caret(2);
+        area.set_caret(2);
+        area.set_caret(3);
+        assert_eq!(*seen.borrow(), vec![2, 3]);
     }
 
     #[test]
