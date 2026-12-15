@@ -10,6 +10,11 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 
+[features]
+default = ["accesskit", "vulkan-ash"]
+accesskit = ["sequoia-platform/accesskit"]
+vulkan-ash = ["dep:sequoia-render-ash", "sequoia-platform/vulkan-ash"]
+
 [dependencies]
 sequoia-animation = { workspace = true }
 sequoia-assets = { workspace = true }
@@ -21,10 +26,10 @@ sequoia-elements = { workspace = true }
 sequoia-export = { workspace = true }
 sequoia-input = { workspace = true }
 sequoia-layout = { workspace = true }
-sequoia-platform = { workspace = true }
+sequoia-platform = { version = "0.1.7", path = "../sequoia-platform", default-features = false }
 sequoia-reactive = { workspace = true }
 sequoia-render = { workspace = true }
-sequoia-render-ash = { workspace = true }
+sequoia-render-ash = { workspace = true, optional = true }
 sequoia-seq = { workspace = true }
 sequoia-seq-macros = { workspace = true }
 sequoia-shader = { workspace = true }

@@ -15,6 +15,7 @@ use sequoia_reactive::Environment;
 use sequoia_render::{
     FrameSkip, GpuOptions, GpuRenderer, PreinitGpu, RenderError, RenderStats, preinit_gpu,
 };
+#[cfg(feature = "vulkan-ash")]
 use sequoia_render_ash::{AshOptions, AshRenderer, PresentMode as AshPresentMode};
 use sequoia_style::Theme;
 use sequoia_text::{GlyphAtlas, TextSystem};
@@ -22,6 +23,7 @@ use sequoia_view::{
     AnyView, CullCtx, FrameOutcome, Runtime, Stats as RuntimeStats, SurfaceDraw, View,
 };
 
+#[cfg(feature = "accesskit")]
 mod a11y;
 mod cli;
 mod clipboard;
@@ -53,13 +55,16 @@ pub use sequoia_render::{
     GpuBackend, MemoryBudget, PowerPreference as GpuPowerPreference, PresentMode as GpuPresentMode,
     QualityLevel, Region, SharedGpu, WgpuFrame, WgpuRenderer, WgpuSurface, wgpu,
 };
+#[cfg(feature = "vulkan-ash")]
 pub use sequoia_render_ash::{
     AshFrame, AshRegion, AshSurface, AshSurfaceRenderer, VulkanRenderer, VulkanSurface,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+#[cfg(feature = "accesskit")]
+use winit::event_loop::EventLoopProxy;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{
     CursorGrabMode, Fullscreen, Icon, ResizeDirection as WinitResizeDirection, Window,
@@ -83,9 +88,11 @@ pub enum UserEvent {
     /// Wakes the loop for finished async jobs or global hotkeys.
     Wake,
     /// An accessibility request from the OS adapter.
+    #[cfg(feature = "accesskit")]
     Accessibility(accesskit_winit::Event),
 }
 
+#[cfg(feature = "accesskit")]
 impl From<accesskit_winit::Event> for UserEvent {
     fn from(event: accesskit_winit::Event) -> Self {
         Self::Accessibility(event)
@@ -185,6 +192,7 @@ impl RenderBackend {
 
 enum WindowRenderer {
     Wgpu(GpuRenderer),
+    #[cfg(feature = "vulkan-ash")]
     Ash {
         renderer: VulkanRenderer,
         shaders: HashMap<String, ShaderId>,
@@ -205,6 +213,7 @@ impl WindowRenderer {
             Self::Wgpu(renderer) => {
                 renderer.render_with_damage_regions(list, atlas, scale, surfaces, damage)
             }
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { renderer, .. } => renderer
                 .render_with_damage_regions(list, atlas, scale, surfaces, damage)
                 .map_err(|error| RenderError::Backend(error.to_string())),
@@ -214,6 +223,7 @@ impl WindowRenderer {
     fn take_stats(&mut self) -> RenderStats {
         match self {
             Self::Wgpu(renderer) => renderer.take_stats(),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { .. } => RenderStats::default(),
         }
     }
@@ -221,6 +231,7 @@ impl WindowRenderer {
     fn take_frame_skip(&self) -> Option<FrameSkip> {
         match self {
             Self::Wgpu(renderer) => renderer.take_frame_skip(),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { .. } => None,
         }
     }
@@ -228,6 +239,7 @@ impl WindowRenderer {
     fn take_redraw_request(&self) -> bool {
         match self {
             Self::Wgpu(renderer) => renderer.take_redraw_request(),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { renderer, .. } => renderer.take_redraw_request(),
         }
     }
@@ -239,6 +251,7 @@ impl WindowRenderer {
     ) -> Result<ShaderId, RenderError> {
         match self {
             Self::Wgpu(renderer) => renderer.register_shader(name, wgsl),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash {
                 shaders,
                 next_shader,
@@ -260,6 +273,7 @@ impl WindowRenderer {
     fn shader_id(&self, name: &str) -> Option<ShaderId> {
         match self {
             Self::Wgpu(renderer) => renderer.shader_id(name),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { shaders, .. } => shaders.get(name).copied(),
         }
     }
@@ -267,31 +281,39 @@ impl WindowRenderer {
     fn set_clear_color(&mut self, color: Color) {
         match self {
             Self::Wgpu(renderer) => renderer.set_clear_color(color),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { renderer, .. } => renderer.set_clear_color(color),
         }
     }
 
     fn set_memory_budget(&mut self, budget: MemoryBudget) {
-        if let Self::Wgpu(renderer) = self {
-            renderer.set_memory_budget(budget);
+        match self {
+            Self::Wgpu(renderer) => renderer.set_memory_budget(budget),
+            #[cfg(feature = "vulkan-ash")]
+            Self::Ash { .. } => {}
         }
     }
 
     fn release_scratch(&mut self) {
-        if let Self::Wgpu(renderer) = self {
-            renderer.release_scratch();
+        match self {
+            Self::Wgpu(renderer) => renderer.release_scratch(),
+            #[cfg(feature = "vulkan-ash")]
+            Self::Ash { .. } => {}
         }
     }
 
     fn set_resize_present_mode(&mut self, resizing: bool) {
-        if let Self::Wgpu(renderer) = self {
-            renderer.set_resize_present_mode(resizing);
+        match self {
+            Self::Wgpu(renderer) => renderer.set_resize_present_mode(resizing),
+            #[cfg(feature = "vulkan-ash")]
+            Self::Ash { .. } => {}
         }
     }
 
     fn resize(&mut self, width: u32, height: u32) {
         match self {
             Self::Wgpu(renderer) => renderer.resize(width, height),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { renderer, .. } => {
                 if let Err(error) = renderer.resize(width, height) {
                     log::warn!("sequoia-platform: Vulkan resize failed: {error}");
@@ -303,6 +325,7 @@ impl WindowRenderer {
     fn adapter_info(&self) -> wgpu::AdapterInfo {
         match self {
             Self::Wgpu(renderer) => renderer.adapter_info(),
+            #[cfg(feature = "vulkan-ash")]
             Self::Ash { renderer, .. } => {
                 let info = renderer.adapter_info();
                 wgpu::AdapterInfo {
@@ -1264,6 +1287,7 @@ impl App {
         // Jobs and global hotkeys both need to wake the loop out of `Wait`,
         // so they get their own handles to the same proxy.
         let proxy = event_loop.create_proxy();
+        #[cfg(feature = "accesskit")]
         let app_proxy = proxy.clone();
         let executor = Executor::new(Some(proxy.clone()), self.worker_threads);
 
@@ -1341,6 +1365,7 @@ impl App {
             env,
             windows,
             executor,
+            #[cfg(feature = "accesskit")]
             proxy: app_proxy,
             initial,
             live: HashMap::new(),
@@ -1593,6 +1618,7 @@ struct WindowState {
     id: WindowId,
     window: Arc<Window>,
     rt: Runtime,
+    #[cfg(feature = "accesskit")]
     a11y: accesskit_winit::Adapter,
     /// Owns the native menu bar: dropping it destroys the Win32 `HMENU`
     /// (see `system::win32::Menu::drop`), so this field is intentionally
@@ -1707,6 +1733,7 @@ impl WindowState {
         // The ash renderer clears and repaints the whole swapchain; partial
         // damage would leave most of the frame empty because the render list
         // is culled to those regions. Force a full repaint for that backend.
+        #[cfg(feature = "vulkan-ash")]
         if matches!(self.gpu, WindowRenderer::Ash { .. }) {
             self.rt.mark_full_damage();
         }
@@ -1819,6 +1846,7 @@ impl WindowState {
         sync_cursor(&self.window, &mut self.last_cursor, &self.rt);
         sync_ime_allowed(&self.window, &mut self.ime_allowed, &self.rt);
         sync_ime_cursor(&self.window, self.scale, &self.rt);
+        #[cfg(feature = "accesskit")]
         self.sync_accessibility();
 
         if let Some(f) = &self.hooks.end {
@@ -1834,6 +1862,7 @@ impl WindowState {
     ///
     /// Runs only while a screen reader is active: `update_if_active` skips
     /// the tree walk otherwise, so an inactive adapter costs one check.
+    #[cfg(feature = "accesskit")]
     fn sync_accessibility(&mut self) {
         let size = self.window.inner_size();
         let bounds = Rect::from_xywh(
@@ -1851,6 +1880,7 @@ impl WindowState {
     }
 
     /// Applies an accessibility action requested by the OS adapter.
+    #[cfg(feature = "accesskit")]
     fn accessibility_action(&mut self, request: &accesskit::ActionRequest) {
         let element = a11y::element_of(request.target);
         if !self.rt.is_alive(element) {
@@ -2132,6 +2162,7 @@ struct PlatformApp {
 
     executor: Executor,
 
+    #[cfg(feature = "accesskit")]
     proxy: EventLoopProxy<UserEvent>,
 
     initial: Vec<WindowId>,
@@ -2304,6 +2335,7 @@ impl PlatformApp {
         // The accessibility adapter must exist before the window is shown for
         // the first time; the window is created hidden and shown after the
         // first frame.
+        #[cfg(feature = "accesskit")]
         let a11y = {
             let _trace = StartupTrace::new("create_window.accessibility");
             accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.proxy.clone())
@@ -2344,28 +2376,41 @@ impl PlatformApp {
         }
         let mut new_shared = None;
         let mut gpu = if self.backend == RenderBackend::VulkanAsh {
-            let present_mode = match s.present_mode {
-                GpuPresentMode::Vsync => AshPresentMode::Vsync,
-                GpuPresentMode::Mailbox => AshPresentMode::LowLatency,
-                GpuPresentMode::Immediate => AshPresentMode::Immediate,
-                _ => AshPresentMode::Vsync,
-            };
-            let ash_options = AshOptions {
-                present_mode,
-                preferred_format: None,
-                validation: std::env::var_os("SEQUOIA_VULKAN_VALIDATION").is_some(),
-                clear_color: window_clear_color(self.theme, s.transparent),
-                transparent: s.transparent,
-            };
-            let renderer =
-                AshRenderer::with_options(window.clone(), size.width, size.height, ash_options)
-                    .map_err(|error| {
-                        AppError::Gpu(format!("backend {} ({id}): {error}", self.backend.name()))
-                    })?;
-            WindowRenderer::Ash {
-                renderer,
-                shaders: HashMap::new(),
-                next_shader: 1,
+            #[cfg(feature = "vulkan-ash")]
+            {
+                let present_mode = match s.present_mode {
+                    GpuPresentMode::Vsync => AshPresentMode::Vsync,
+                    GpuPresentMode::Mailbox => AshPresentMode::LowLatency,
+                    GpuPresentMode::Immediate => AshPresentMode::Immediate,
+                    _ => AshPresentMode::Vsync,
+                };
+                let ash_options = AshOptions {
+                    present_mode,
+                    preferred_format: None,
+                    validation: std::env::var_os("SEQUOIA_VULKAN_VALIDATION").is_some(),
+                    clear_color: window_clear_color(self.theme, s.transparent),
+                    transparent: s.transparent,
+                };
+                let renderer =
+                    AshRenderer::with_options(window.clone(), size.width, size.height, ash_options)
+                        .map_err(|error| {
+                            AppError::Gpu(format!(
+                                "backend {} ({id}): {error}",
+                                self.backend.name()
+                            ))
+                        })?;
+                WindowRenderer::Ash {
+                    renderer,
+                    shaders: HashMap::new(),
+                    next_shader: 1,
+                }
+            }
+            #[cfg(not(feature = "vulkan-ash"))]
+            {
+                return Err(AppError::Gpu(
+                    "backend vulkan-ash selected but the `vulkan-ash` feature is disabled"
+                        .to_string(),
+                ));
             }
         } else {
             WindowRenderer::Wgpu({
@@ -2536,6 +2581,7 @@ impl PlatformApp {
             id,
             window,
             rt,
+            #[cfg(feature = "accesskit")]
             a11y,
             _menu: menu,
             gpu,
@@ -3000,6 +3046,7 @@ impl ApplicationHandler<UserEvent> for PlatformApp {
             self.last_input = Some(wid);
         }
 
+        #[cfg(feature = "accesskit")]
         if let Some(ws) = self.live.get_mut(&wid) {
             ws.a11y.process_event(&ws.window, &event);
         }
@@ -3409,6 +3456,7 @@ impl ApplicationHandler<UserEvent> for PlatformApp {
                 }
                 self.update_control_flow(event_loop);
             }
+            #[cfg(feature = "accesskit")]
             UserEvent::Accessibility(event) => {
                 let Some(ws) = self.live.get_mut(&event.window_id) else {
                     return;

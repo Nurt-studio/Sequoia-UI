@@ -27,6 +27,7 @@ pub use sequoia_platform::{
 pub use sequoia_reactive as reactive;
 pub use sequoia_reactive::{Binding, Environment, Signal, Store, UndoSignal};
 pub use sequoia_render as render;
+#[cfg(feature = "vulkan-ash")]
 pub use sequoia_render_ash as ash_render;
 pub use sequoia_seq as seq;
 pub use sequoia_seq::{AppMeta, HostBindings, LoadedApp, SeqError, SeqLoader};

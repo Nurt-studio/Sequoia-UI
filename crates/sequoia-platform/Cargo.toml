@@ -8,9 +8,14 @@ description = "Sequoia GUI framework — windowing platform (winit + wgpu)"
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["accesskit", "vulkan-ash"]
+accesskit = ["dep:accesskit", "dep:accesskit_winit"]
+vulkan-ash = ["dep:sequoia-render-ash"]
+
 [dependencies]
-accesskit = { workspace = true }
-accesskit_winit = { workspace = true }
+accesskit = { workspace = true, optional = true }
+accesskit_winit = { workspace = true, optional = true }
 arboard = { workspace = true }
 directories = { workspace = true }
 futures-core = { workspace = true }
@@ -30,7 +35,7 @@ sequoia-reactive = { workspace = true }
 sequoia-style = { workspace = true }
 sequoia-text = { workspace = true }
 sequoia-render = { workspace = true }
-sequoia-render-ash = { workspace = true }
+sequoia-render-ash = { workspace = true, optional = true }
 sequoia-shader = { workspace = true }
 sequoia-view = { workspace = true }
 winit = { workspace = true }
