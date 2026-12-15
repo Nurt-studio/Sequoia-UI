@@ -1300,6 +1300,9 @@ impl View for TextField {
         let radius = self.resolved_radius(&theme);
         let border = if self.error {
             Some((1.5, sequoia_style::FORM_ERROR))
+        } else if ctx.state.focused {
+            self.resolved_border(&theme)
+                .map(|(w, _)| (w.max(1.0), theme.accent))
         } else {
             self.resolved_border(&theme)
         };
@@ -1459,7 +1462,19 @@ impl View for TextField {
         let caret_rect = ctx
             .state
             .focused
-            .then(|| Rect::from_xywh(x + caret_x, y - size * 0.8, CARET_W, size * 0.8))
+            .then(|| {
+                let content_h = if line_width > 0.0 {
+                    underline::content_height(size, line_width)
+                } else {
+                    LayoutCtx::text_line_height(size)
+                };
+                Rect::from_xywh(
+                    x + caret_x,
+                    y - (content_h * 0.5 + size * 0.35),
+                    CARET_W,
+                    content_h,
+                )
+            })
             .filter(|_| !self.disabled);
         self.with_state(|s| s.caret_rect = caret_rect);
         if let Some(r) = caret_rect {

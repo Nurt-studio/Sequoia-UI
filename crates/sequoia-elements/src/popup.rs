@@ -62,7 +62,11 @@ impl PopupState {
     }
 
     pub fn toggle_in(&self, ctx: &mut EventCtx) {
-        if self.open.get_untracked() {
+        let visible = self
+            .entry
+            .get_untracked()
+            .is_some_and(|id| ctx.has_overlay(id));
+        if visible {
             self.close_in(ctx);
         } else {
             self.open();
