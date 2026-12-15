@@ -52,6 +52,16 @@ impl<T: Clone + PartialEq + 'static> Memo<T> {
         }
     }
 
+    /// Current memo value, recomputing if stale.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the memo has no value: its compute closure panicked on
+    /// every attempt so far, or a dependency cycle left it valueless on
+    /// first computation. The view runtime runs view code under
+    /// `catch_unwind`, so this panic is isolated to the offending subtree
+    /// and recorded in `Runtime::errors`. Callers that need a fallible
+    /// read should use [`Memo::try_get`] instead.
     pub fn get(&self) -> T {
         self.try_get().unwrap_or_else(|| {
             panic!(

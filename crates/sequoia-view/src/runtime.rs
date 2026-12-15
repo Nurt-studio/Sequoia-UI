@@ -1,3 +1,25 @@
+//! Retained-tree runtime: measure/arrange/paint/event walks over the arena.
+//!
+//! # Panic isolation contract
+//!
+//! User view code (`body`, `children_override`, `measure`, `arrange`,
+//! `paint_self`, event handlers, lifecycle hooks) runs under
+//! `catch_unwind`. A panic in one view is caught, recorded in
+//! [`Runtime::errors`] with the phase label (e.g. `"measure panicked"`),
+//! and that subtree is skipped or treated as empty/leaf for this frame —
+//! siblings and the rest of the tree keep working. Library code must not
+//! assume a callback cannot panic, and must not hold a `RefCell` borrow
+//! across a callback.
+//!
+//! Public query APIs (`children`, `child_at`, `rect_of`, …) therefore use
+//! `try_borrow` with a neutral fallback (`None`/empty): they are routinely
+//! called from user callbacks while the runtime itself holds borrows, and
+//! a failed borrow must degrade, not panic. Internal mutation paths use
+//! scoped borrows and copy data out before invoking user code.
+//!
+//! Signals are `!Send`: the runtime lives on the UI thread, so borrows are
+//! thread-local by construction.
+
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -1449,25 +1471,29 @@ impl Runtime {
     }
 
     pub fn is_alive(&self, id: ElementId) -> bool {
-        self.inner.arena.borrow().get(id).is_some()
+        // Query APIs use `try_borrow`: they are called from user callbacks
+        // while the runtime may hold the arena borrowed (see module docs).
+        let Ok(arena) = self.inner.arena.try_borrow() else {
+            return false;
+        };
+        arena.get(id).is_some()
     }
 
     pub fn children(&self, id: ElementId) -> Vec<ElementId> {
-        self.inner
-            .arena
-            .borrow()
+        let Ok(arena) = self.inner.arena.try_borrow() else {
+            return Vec::new();
+        };
+        arena
             .get(id)
             .map(|e| e.children.clone())
             .unwrap_or_default()
     }
 
     pub fn children_len(&self, id: ElementId) -> usize {
-        self.inner
-            .arena
-            .borrow()
-            .get(id)
-            .map(|e| e.children.len())
-            .unwrap_or(0)
+        let Ok(arena) = self.inner.arena.try_borrow() else {
+            return 0;
+        };
+        arena.get(id).map(|e| e.children.len()).unwrap_or(0)
     }
 
     /// Returns one child without cloning the parent's child list.
@@ -1475,19 +1501,29 @@ impl Runtime {
     /// Hit-testing and painting walk children on every frame; cloning the Vec
     /// per node made those paths allocate once per visited element.
     pub fn child_at(&self, id: ElementId, index: usize) -> Option<ElementId> {
-        let arena = self.inner.arena.borrow();
+        let Ok(arena) = self.inner.arena.try_borrow() else {
+            return None;
+        };
         arena.get(id)?.children.get(index).copied()
     }
 
     pub fn key_of(&self, id: ElementId) -> Option<u64> {
-        self.inner.arena.borrow().get(id).map(|e| e.key)
+        let Ok(arena) = self.inner.arena.try_borrow() else {
+            return None;
+        };
+        arena.get(id).map(|e| e.key)
     }
 
     pub fn rect_of(&self, id: ElementId) -> Option<Rect> {
-        self.inner.arena.borrow().get(id).map(|e| e.rect.get())
+        let Ok(arena) = self.inner.arena.try_borrow() else {
+            return None;
+        };
+        arena.get(id).map(|e| e.rect.get())
     }
     pub fn find_by_test_id(&self, test_id: &str) -> Option<ElementId> {
-        let arena = self.inner.arena.borrow();
+        let Ok(arena) = self.inner.arena.try_borrow() else {
+            return None;
+        };
         for (i, slot) in arena.slots.iter().enumerate() {
             let Some(el) = slot else { continue };
             let id = ElementId {
@@ -1508,7 +1544,11 @@ impl Runtime {
     }
 
     pub fn element_count(&self) -> usize {
-        self.inner.arena.borrow().alive()
+        self.inner
+            .arena
+            .try_borrow()
+            .map(|arena| arena.alive())
+            .unwrap_or(0)
     }
 
     pub fn stats(&self) -> Stats {
@@ -1540,7 +1580,11 @@ impl Runtime {
     }
 
     pub fn errors(&self) -> Vec<RuntimeError> {
-        self.inner.errors.borrow().clone()
+        self.inner
+            .errors
+            .try_borrow()
+            .map(|errors| errors.clone())
+            .unwrap_or_default()
     }
 
     pub fn errors_seq(&self) -> Signal<u64> {
