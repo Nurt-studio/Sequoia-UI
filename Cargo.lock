@@ -2805,6 +2805,7 @@ dependencies = [
  "sequoia-reactive",
  "sequoia-style",
  "sequoia-view",
+ "thiserror 2.0.20",
 ]
 
 [[package]]

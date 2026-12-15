@@ -65,6 +65,7 @@ proc-macro2 = "1"
 proc-macro-crate = "3"
 quote = "1"
 syn = { version = "2", features = ["full"] }
+thiserror = "2"
 wgpu = "29.0.4"
 winit = "0.30"
 sequoia-async = { version = "0.1.7", path = "crates/sequoia-async" }

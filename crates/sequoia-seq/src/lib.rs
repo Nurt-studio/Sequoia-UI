@@ -28,7 +28,8 @@ pub use lower::{
 };
 pub use parser::{parse, parse_all, parse_seq_file, parse_seq_file_all};
 pub use resolve::{
-    FsSource, MapSource, ResolvedImports, SeqSource, resolve_imports, resolve_imports_all,
+    FsSource, MapSource, ResolvedImports, SeqSource, SourceReadError, resolve_imports,
+    resolve_imports_all,
 };
 pub use sequoia_reactive::{Memo, Signal};
 

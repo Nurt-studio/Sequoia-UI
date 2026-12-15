@@ -10,6 +10,7 @@ categories.workspace = true
 
 [dependencies]
 log = { workspace = true }
+thiserror = { workspace = true }
 sequoia-async = { workspace = true }
 sequoia-core = { workspace = true }
 sequoia-elements = { workspace = true }

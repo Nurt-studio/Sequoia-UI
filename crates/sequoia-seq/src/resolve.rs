@@ -7,8 +7,22 @@ use crate::parse_seq_file_all;
 
 const MAX_IMPORT_DEPTH: usize = 32;
 
+/// Failure to read an imported `.seq` file. Returned by [`SeqSource::read`]
+/// and wrapped into a [`SeqError`] at the import site.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceReadError {
+    #[error("unable to read '{path}': {source}")]
+    Unreadable {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("file not found '{0}'")]
+    NotFound(String),
+}
+
 pub trait SeqSource {
-    fn read(&self, parent: &Path, rel: &str) -> Result<(PathBuf, String), String>;
+    fn read(&self, parent: &Path, rel: &str) -> Result<(PathBuf, String), SourceReadError>;
 
     fn root(&self, file: &str) -> PathBuf {
         PathBuf::from(normalize_display(Path::new(file)))
@@ -18,12 +32,14 @@ pub trait SeqSource {
 pub struct FsSource;
 
 impl SeqSource for FsSource {
-    fn read(&self, parent: &Path, rel: &str) -> Result<(PathBuf, String), String> {
+    fn read(&self, parent: &Path, rel: &str) -> Result<(PathBuf, String), SourceReadError> {
         let full = join_lexical(parent, rel);
-        let canonical = std::fs::canonicalize(&full)
-            .map_err(|e| format!("unable to read '{}': {e}", full.display()))?;
-        let src = std::fs::read_to_string(&canonical)
-            .map_err(|e| format!("unable to read '{}': {e}", full.display()))?;
+        let unreadable = |source: std::io::Error| SourceReadError::Unreadable {
+            path: full.clone(),
+            source,
+        };
+        let canonical = std::fs::canonicalize(&full).map_err(unreadable)?;
+        let src = std::fs::read_to_string(&canonical).map_err(unreadable)?;
         Ok((canonical, src))
     }
 
@@ -48,12 +64,12 @@ impl MapSource {
 }
 
 impl SeqSource for MapSource {
-    fn read(&self, parent: &Path, rel: &str) -> Result<(PathBuf, String), String> {
+    fn read(&self, parent: &Path, rel: &str) -> Result<(PathBuf, String), SourceReadError> {
         let joined = join_lexical(parent, rel);
         let key = normalize_display(&joined);
         match self.files.get(&key) {
             Some(src) => Ok((PathBuf::from(&key), src.clone())),
-            None => Err(format!("file not found '{key}'")),
+            None => Err(SourceReadError::NotFound(key)),
         }
     }
 }

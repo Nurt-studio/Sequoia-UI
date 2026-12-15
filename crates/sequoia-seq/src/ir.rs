@@ -269,7 +269,29 @@ impl SeqValue {
     }
 }
 
-pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
+/// Constant-folding failure. The `Display` text is user-facing: it is
+/// embedded in `SeqError` messages as `expression: {error}`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum EvalError {
+    #[error("non-finite float")]
+    NonFiniteFloat,
+    #[error("invalid unary operation")]
+    InvalidUnary,
+    #[error("invalid binary operation")]
+    InvalidBinary,
+    #[error("division by zero")]
+    DivisionByZero,
+    #[error("remainder by zero")]
+    RemainderByZero,
+    #[error("ternary condition must be Bool")]
+    TernaryCondition,
+    /// A builtin called with arguments of the wrong type; the payload is
+    /// the full `"{builtin} requires …"` message.
+    #[error("{0}")]
+    ArgType(String),
+}
+
+pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, EvalError> {
     match &expr.kind {
         SeqExprKind::Int(i) => Ok(SeqValue::Num(*i as f32)),
         SeqExprKind::Float(f) => {
@@ -278,7 +300,7 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
             if value.is_finite() {
                 Ok(SeqValue::Num(value))
             } else {
-                Err("non-finite float".to_string())
+                Err(EvalError::NonFiniteFloat)
             }
         }
         SeqExprKind::Str(s) => Ok(SeqValue::Str(s.clone())),
@@ -303,7 +325,7 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
             match (op, &v) {
                 (UnOp::Neg, SeqValue::Num(n)) => Ok(SeqValue::Num(-n)),
                 (UnOp::Not, SeqValue::Bool(b)) => Ok(SeqValue::Bool(!b)),
-                _ => Err("invalid unary operation".to_string()),
+                _ => Err(EvalError::InvalidUnary),
             }
         }
         SeqExprKind::Binary { op, lhs, rhs } => {
@@ -318,14 +340,14 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
                 (BinOp::Mul, SeqValue::Num(a), SeqValue::Num(b)) => Ok(SeqValue::Num(a * b)),
                 (BinOp::Div, SeqValue::Num(a), SeqValue::Num(b)) => {
                     if *b == 0.0 {
-                        Err("division by zero".to_string())
+                        Err(EvalError::DivisionByZero)
                     } else {
                         Ok(SeqValue::Num(a / b))
                     }
                 }
                 (BinOp::Rem, SeqValue::Num(a), SeqValue::Num(b)) => {
                     if *b == 0.0 {
-                        Err("remainder by zero".to_string())
+                        Err(EvalError::RemainderByZero)
                     } else {
                         Ok(SeqValue::Num(a % b))
                     }
@@ -338,7 +360,7 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
                 (BinOp::Ge, SeqValue::Num(a), SeqValue::Num(b)) => Ok(SeqValue::Bool(a >= b)),
                 (BinOp::And, SeqValue::Bool(a), SeqValue::Bool(b)) => Ok(SeqValue::Bool(*a && *b)),
                 (BinOp::Or, SeqValue::Bool(a), SeqValue::Bool(b)) => Ok(SeqValue::Bool(*a || *b)),
-                _ => Err("invalid binary operation".to_string()),
+                _ => Err(EvalError::InvalidBinary),
             }
         }
         SeqExprKind::Ternary { cond, then, els } => {
@@ -346,7 +368,7 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
             match c {
                 SeqValue::Bool(true) => evaluate_seq_expr(then),
                 SeqValue::Bool(false) => evaluate_seq_expr(els),
-                _ => Err("ternary condition must be Bool".to_string()),
+                _ => Err(EvalError::TernaryCondition),
             }
         }
         SeqExprKind::Var(name) => match name.as_str() {
@@ -366,26 +388,28 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
                 if let SeqValue::Num(n) = evaluate_seq_expr(&args[0])? {
                     Ok(SeqValue::Length(LengthVal::Fill(n)))
                 } else {
-                    Err("fill requires number".to_string())
+                    Err(EvalError::ArgType("fill requires number".to_string()))
                 }
             }
             "px" if args.len() == 1 => {
                 if let SeqValue::Num(n) = evaluate_seq_expr(&args[0])? {
                     Ok(SeqValue::Length(LengthVal::Px(n)))
                 } else {
-                    Err("px requires number".to_string())
+                    Err(EvalError::ArgType("px requires number".to_string()))
                 }
             }
             "percent" if args.len() == 1 => {
                 if let SeqValue::Num(n) = evaluate_seq_expr(&args[0])? {
                     Ok(SeqValue::Length(LengthVal::Percent(n)))
                 } else {
-                    Err("percent requires number".to_string())
+                    Err(EvalError::ArgType("percent requires number".to_string()))
                 }
             }
             "dynamic" if args.len() == 1 => match evaluate_seq_expr(&args[0])? {
                 SeqValue::Ident(s) | SeqValue::Str(s) => Ok(SeqValue::Dynamic(s)),
-                _ => Err("dynamic requires string or ident".to_string()),
+                _ => Err(EvalError::ArgType(
+                    "dynamic requires string or ident".to_string(),
+                )),
             },
             "min" | "max" if args.len() == 2 => {
                 let a = evaluate_seq_expr(&args[0])?;
@@ -395,7 +419,7 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
                         let val = if name == "max" { x.max(*y) } else { x.min(*y) };
                         Ok(SeqValue::Num(val))
                     }
-                    _ => Err(format!("{name} requires numbers")),
+                    _ => Err(EvalError::ArgType(format!("{name} requires numbers"))),
                 }
             }
             "clamp" if args.len() == 3 => {
@@ -406,7 +430,7 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
                     (SeqValue::Num(v), SeqValue::Num(lo), SeqValue::Num(hi)) => {
                         Ok(SeqValue::Num((*v).max(*lo).min(*hi)))
                     }
-                    _ => Err("clamp requires numbers".to_string()),
+                    _ => Err(EvalError::ArgType("clamp requires numbers".to_string())),
                 }
             }
             "powf" if args.len() == 2 => {
@@ -414,14 +438,14 @@ pub(crate) fn evaluate_seq_expr(expr: &SeqExpr) -> Result<SeqValue, String> {
                 let b = evaluate_seq_expr(&args[1])?;
                 match (&a, &b) {
                     (SeqValue::Num(x), SeqValue::Num(y)) => Ok(SeqValue::Num(x.powf(*y))),
-                    _ => Err("powf requires numbers".to_string()),
+                    _ => Err(EvalError::ArgType("powf requires numbers".to_string())),
                 }
             }
             "len" if args.len() == 1 => {
                 let a = evaluate_seq_expr(&args[0])?;
                 match a {
                     SeqValue::Str(s) => Ok(SeqValue::Num(s.chars().count() as f32)),
-                    _ => Err("len requires string".to_string()),
+                    _ => Err(EvalError::ArgType("len requires string".to_string())),
                 }
             }
             _ => {
