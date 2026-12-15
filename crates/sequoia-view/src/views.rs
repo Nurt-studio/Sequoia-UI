@@ -321,6 +321,7 @@ impl Text {
             style: LayoutStyle {
                 width: Length::Fit,
                 height: Length::Fit,
+                hit_testable: false,
                 ..LayoutStyle::default()
             },
         }
@@ -351,6 +352,7 @@ impl Text {
             style: LayoutStyle {
                 width: Length::Fit,
                 height: Length::Fit,
+                hit_testable: false,
                 ..LayoutStyle::default()
             },
         }

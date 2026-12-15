@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use sequoia_animation::{Animate, Easing};
-use sequoia_core::{Length, Vec2};
+use sequoia_core::{Edges, Length, Vec2};
 use sequoia_layout::LayoutStyle;
 use sequoia_reactive::Signal;
 
@@ -528,7 +528,12 @@ impl View for Presence {
             self.present.get_untracked() || (st.was_present && !st.exit_fired)
         };
         if active && let Some(child) = &self.child {
-            return child.inner_layout_style();
+            let mut s = child.inner_layout_style();
+            // Same rule as FloatingMenu: never re-apply the child's
+            // padding, or measure/arrange would inset the child by it
+            // a second time.
+            s.padding = Edges::ZERO;
+            return s;
         }
         LayoutStyle {
             width: Length::Fit,

@@ -613,6 +613,12 @@ impl View for FloatingMenu {
 
     fn layout_style(&self) -> LayoutStyle {
         let mut s = self.child.inner_layout_style();
+        // The wrapper must not carry the child's padding: measure adds
+        // this style's padding around the child and arrange insets the
+        // child by it, so copying the child's padding (including
+        // border-derived padding) would apply it twice and inflate the
+        // gaps around the invoker.
+        s.padding = Edges::ZERO;
         if self.margin != Edges::ZERO {
             s.margin = self.margin;
         }
@@ -728,4 +734,27 @@ impl View for FloatingMenu {
 
 fn sanitize_margin(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapper_style_drops_invoker_padding_but_keeps_its_size() {
+        // A padded, bordered invoker: its own layout padding is 7px per
+        // side (6px padding + 1px border). The wrapper must not carry
+        // that padding forward, or measure/arrange would inset the
+        // invoker by it a second time.
+        let menu = FloatingMenu::wrap(
+            Container::new()
+                .height(22.0)
+                .padding_xy(6.0, 0.0)
+                .border(1.0, Color::WHITE)
+                .child(Unit),
+        );
+        let s = menu.layout_style();
+        assert_eq!(s.padding, Edges::ZERO);
+        assert_eq!(s.height, Length::Px(22.0));
+    }
 }
