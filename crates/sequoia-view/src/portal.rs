@@ -179,11 +179,11 @@ impl Portal {
                 take_portal_entry(key);
             } else {
                 if !ctx.has_overlay(id) {
+                    // The overlay is gone: the runtime already fired
+                    // `OverlayEntry.on_dismiss` when it dismissed the
+                    // overlay, so here we only sync the `open` signal.
                     take_portal_entry(key);
                     self.open.set(false);
-                    if let Some(f) = &self.on_dismiss {
-                        f();
-                    }
                 }
                 return;
             }
@@ -197,16 +197,19 @@ impl Portal {
         } else {
             self.anchor
         };
-        let id = ctx.show_overlay(
-            OverlayEntry::new(PortalBody { child })
-                .anchor(anchor)
-                .placement(self.placement)
-                .layer(self.layer)
-                .input_mode(self.input_mode)
-                .dismiss(self.dismiss)
-                .offset(self.offset.0, self.offset.1)
-                .overflow(self.overflow),
-        );
+        let mut entry = OverlayEntry::new(PortalBody { child })
+            .anchor(anchor)
+            .placement(self.placement)
+            .layer(self.layer)
+            .input_mode(self.input_mode)
+            .dismiss(self.dismiss)
+            .offset(self.offset.0, self.offset.1)
+            .overflow(self.overflow);
+        if let Some(f) = &self.on_dismiss {
+            let f = f.clone();
+            entry = entry.on_dismiss(move || f());
+        }
+        let id = ctx.show_overlay(entry);
         insert_portal_entry(key, id, self_anchor);
     }
 }
@@ -444,11 +447,10 @@ impl Popper {
                 take_popper_entry(key);
             } else {
                 if !ctx.has_overlay(id) {
+                    // See `Portal::sync_overlay`: the runtime fired the
+                    // entry's `on_dismiss` callback on dismissal.
                     take_popper_entry(key);
                     self.open.set(false);
-                    if let Some(f) = &self.on_dismiss {
-                        f();
-                    }
                 }
                 return;
             }
@@ -462,16 +464,19 @@ impl Popper {
         } else {
             self.anchor
         };
-        let id = ctx.show_overlay(
-            OverlayEntry::new(PortalBody { child })
-                .anchor(anchor)
-                .placement(self.placement)
-                .layer(self.layer)
-                .input_mode(self.input_mode)
-                .dismiss(self.dismiss)
-                .offset(self.offset.0, self.offset.1)
-                .overflow(self.overflow),
-        );
+        let mut entry = OverlayEntry::new(PortalBody { child })
+            .anchor(anchor)
+            .placement(self.placement)
+            .layer(self.layer)
+            .input_mode(self.input_mode)
+            .dismiss(self.dismiss)
+            .offset(self.offset.0, self.offset.1)
+            .overflow(self.overflow);
+        if let Some(f) = &self.on_dismiss {
+            let f = f.clone();
+            entry = entry.on_dismiss(move || f());
+        }
+        let id = ctx.show_overlay(entry);
         insert_popper_entry(key, id, self_anchor);
     }
 }

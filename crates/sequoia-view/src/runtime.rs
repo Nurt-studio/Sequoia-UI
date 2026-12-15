@@ -1835,7 +1835,7 @@ impl Runtime {
 
     fn hide_transient_overlays(&self, ids: Vec<OverlayId>) {
         for id in ids {
-            self.overlay_hide(id);
+            self.dismiss_overlay(id);
         }
     }
 
@@ -2123,7 +2123,7 @@ impl Runtime {
 
         let doomed = self.inner.overlays.borrow().outside_dismiss_ids(pos);
         for id in doomed {
-            self.overlay_hide(id);
+            self.dismiss_overlay(id);
         }
         let target = self.hit_test(pos);
         {
@@ -2447,7 +2447,7 @@ impl Runtime {
         if key == Key::ESCAPE
             && let Some(id) = esc
         {
-            self.overlay_hide(id);
+            self.dismiss_overlay(id);
             return;
         }
         if key == Key::TAB && !self.focused_accepts_tab() {
@@ -3406,12 +3406,25 @@ impl Runtime {
         false
     }
 
+    fn dismiss_overlay(&self, id: OverlayId) {
+        let on_dismiss = self
+            .inner
+            .overlays
+            .borrow()
+            .get(id)
+            .and_then(|e| e.on_dismiss.clone());
+        if let Some(cb) = on_dismiss {
+            cb();
+        }
+        self.overlay_hide(id);
+    }
+
     fn dismiss_focus_lost(&self, target: Option<ElementId>) {
         let ids = self.inner.overlays.borrow().focus_lost_ids(target, |el| {
             target.is_some_and(|t| self.target_in_overlay(t, el))
         });
         for id in ids {
-            self.overlay_hide(id);
+            self.dismiss_overlay(id);
         }
     }
 

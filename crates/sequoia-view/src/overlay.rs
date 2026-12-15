@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::rc::Rc;
 
 use sequoia_core::{Point, Rect, Size};
 
@@ -127,6 +128,7 @@ pub struct OverlayEntry {
     pub(crate) element: Cell<Option<ElementId>>,
     pub(crate) rect: Cell<Rect>,
     pub(crate) owner: Option<ElementId>,
+    pub(crate) on_dismiss: Option<Rc<dyn Fn()>>,
 }
 
 impl OverlayEntry {
@@ -146,6 +148,7 @@ impl OverlayEntry {
             element: Cell::new(None),
             rect: Cell::new(Rect::ZERO),
             owner: None,
+            on_dismiss: None,
         }
     }
 
@@ -202,6 +205,11 @@ impl OverlayEntry {
 
     pub fn overflow(mut self, overflow: OverlayOverflow) -> Self {
         self.overflow = overflow;
+        self
+    }
+
+    pub fn on_dismiss(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(f));
         self
     }
 }

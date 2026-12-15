@@ -73,6 +73,80 @@ fn focus_lost_closes_when_clicking_elsewhere() {
 }
 
 #[test]
+fn on_dismiss_fires_once_on_escape() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let fired = Rc::new(Cell::new(0u32));
+    let counter = fired.clone();
+    let h = Harness::new(Unit);
+    h.layout(400.0, 400.0);
+    let id = h.overlay_show(
+        OverlayEntry::new(Text::new("menu").size(14.0))
+            .dismiss(Dismiss::Escape)
+            .on_dismiss(move || counter.set(counter.get() + 1)),
+    );
+    h.layout(400.0, 400.0);
+    h.paint();
+    assert_eq!(h.overlay_ids(), vec![id]);
+
+    h.key(Key::ESCAPE);
+    assert_eq!(fired.get(), 1, "escape dismissal fires on_dismiss");
+    assert!(h.overlay_ids().is_empty());
+
+    h.key(Key::ESCAPE);
+    assert_eq!(fired.get(), 1, "no second fire once the overlay is gone");
+}
+
+struct PopperDismissGate {
+    open: sequoia_reactive::Signal<bool>,
+    fired: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl View for PopperDismissGate {
+    fn body(&self) -> impl View + 'static {
+        if self.open.get() {
+            let fired = self.fired.clone();
+            AnyView::new(
+                Popper::new(self.open.clone())
+                    .anchor_rect(sequoia_core::Rect::from_xywh(100.0, 100.0, 0.0, 0.0))
+                    .on_dismiss(move || fired.set(fired.get() + 1))
+                    .child(Text::new("menu").size(14.0)),
+            )
+        } else {
+            AnyView::new(Unit)
+        }
+    }
+}
+
+#[test]
+fn popper_on_dismiss_fires_once_and_syncs_open_signal() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let open = sequoia_reactive::Signal::new(true);
+    let fired = Rc::new(Cell::new(0u32));
+    let h = Harness::new(PopperDismissGate {
+        open: open.clone(),
+        fired: fired.clone(),
+    });
+    h.layout(400.0, 400.0);
+    h.paint();
+    assert_eq!(h.overlay_count(), 1);
+
+    // Outside click: the runtime fires the entry callback at dismiss time.
+    h.pointer_down(0.0, 0.0);
+    assert_eq!(fired.get(), 1, "outside click fires Popper on_dismiss");
+
+    // The next paint syncs the open signal without firing again.
+    h.layout(400.0, 400.0);
+    h.paint();
+    assert!(!open.get_untracked(), "paint syncs open=false");
+    assert_eq!(h.overlay_count(), 0);
+    assert_eq!(fired.get(), 1, "paint sync must not double-fire");
+}
+
+#[test]
 fn manual_overlays_ignore_dismiss() {
     let h = Harness::new(Unit);
     h.layout(400.0, 400.0);
