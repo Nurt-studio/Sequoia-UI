@@ -41,6 +41,22 @@ impl ScrollAxis {
     }
 }
 
+/// Maps a wheel delta onto the axes a view scrolls.
+///
+/// A plain mouse wheel reports only a vertical delta. A horizontal-only
+/// view (a tab strip, a timeline) should still scroll with it, and Shift
+/// turns any wheel into horizontal scrolling when the view scrolls x.
+fn wheel_delta(axis: ScrollAxis, delta: Vec2, modifiers: Modifiers) -> Vec2 {
+    let (mut dx, mut dy) = (delta.x, delta.y);
+    let turn_horizontal = (modifiers.contains(Modifiers::SHIFT) && axis.scrolls_x())
+        || (axis == ScrollAxis::Horizontal && dx == 0.0);
+    if turn_horizontal {
+        dx = dy;
+        dy = 0.0;
+    }
+    Vec2::new(dx, dy)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollbarVisibility {
@@ -666,11 +682,8 @@ impl ScrollView {
         modifiers: Modifiers,
         ctx: &mut EventCtx,
     ) {
-        let (mut dx, mut dy) = (delta.x, delta.y);
-        if modifiers.contains(Modifiers::SHIFT) && self.axis.scrolls_x() {
-            dx = dy;
-            dy = 0.0;
-        }
+        let wheel = wheel_delta(self.axis, delta, modifiers);
+        let (dx, dy) = (wheel.x, wheel.y);
         let st = Self::load(rt, el);
         let o = st.offset;
         let max = Vec2::new(
@@ -1226,5 +1239,32 @@ mod tests {
         let style = s.layout_style();
         assert_eq!(style.width, Length::Fill(1.0));
         assert_eq!(style.height, Length::Fill(1.0));
+    }
+
+    #[test]
+    fn a_plain_wheel_scrolls_a_horizontal_strip() {
+        let wheel = Vec2::new(0.0, -40.0);
+        assert_eq!(
+            wheel_delta(ScrollAxis::Horizontal, wheel, Modifiers::NONE),
+            Vec2::new(-40.0, 0.0)
+        );
+        assert_eq!(
+            wheel_delta(ScrollAxis::Vertical, wheel, Modifiers::NONE),
+            wheel
+        );
+        assert_eq!(wheel_delta(ScrollAxis::Both, wheel, Modifiers::NONE), wheel);
+    }
+
+    #[test]
+    fn shift_turns_the_wheel_horizontal() {
+        let wheel = Vec2::new(0.0, -40.0);
+        assert_eq!(
+            wheel_delta(ScrollAxis::Vertical, wheel, Modifiers::SHIFT),
+            Vec2::new(0.0, -40.0)
+        );
+        assert_eq!(
+            wheel_delta(ScrollAxis::Horizontal, wheel, Modifiers::SHIFT),
+            Vec2::new(-40.0, 0.0)
+        );
     }
 }
